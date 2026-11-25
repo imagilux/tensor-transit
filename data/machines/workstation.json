@@ -1,0 +1,422 @@
+{
+ "schema": "tensor-transit/machine/2",
+ "id": "workstation",
+ "name": "Workstation",
+ "summary": "Ryzen 7 7700X · RX 9070 XT · 64 GB DDR5",
+ "board": "ASRock X670E PG Lightning",
+ "note": "Read from this machine on 2026-11-25 (lspci, sysfs, lscpu, /proc/meminfo) unless a value says otherwise. 'measured' = taken on this machine, 'spec' = vendor or reference figure, 'assumed' = not confirmed.",
+ "cpu": {
+  "label": "Ryzen 7 7700X",
+  "specs": [
+   [
+    "Cores",
+    "8 Zen 4 cores, 16 threads",
+    "measured"
+   ],
+   [
+    "Clocks",
+    "4.5 GHz base, 5.4 GHz boost (5.58 GHz max reported)",
+    "spec"
+   ],
+   [
+    "Caches",
+    "L1 64 KB + L2 1 MB per core, L3 32 MB shared",
+    "measured"
+   ],
+   [
+    "Dies",
+    "1 CCD (5 nm) + 1 I/O die (6 nm)",
+    "spec"
+   ],
+   [
+    "PCIe 5.0",
+    "28 lanes: x16 GPU, x4 M.2, x4 M.2, x4 chipset",
+    "spec"
+   ],
+   [
+    "TDP",
+    "105 W",
+    "spec"
+   ]
+  ],
+  "ccds": [
+   {
+    "label": "CCD",
+    "cores": 8,
+    "l3_mb": 32,
+    "detail": "CCD: 8 Zen 4 cores, 32 MB L3"
+   }
+  ],
+  "iod": {
+   "label": "I/O die",
+   "detail": "I/O die: memory controllers, PCIe, iGPU",
+   "igpu": "iGPU · 2 CU"
+  },
+  "fabric": {
+   "label": "Infinity Fabric",
+   "gbps": 64.0,
+   "conf": "assumed",
+   "note": "32 B/clock read at ≈2 GHz FCLK (16 B/clock write): typical Zen 4, not measured"
+  }
+ },
+ "ram": {
+  "label": "DDR5 · 64 GB",
+  "type": "DDR5",
+  "bytes": 68719476736,
+  "visible_bytes": 64898367488,
+  "specs": [
+   [
+    "Installed",
+    "64 GB (60.44 GiB visible: 2 GiB goes to the iGPU, the rest to firmware)",
+    "measured"
+   ],
+   [
+    "Channels",
+    "2 × DDR5 (two 32-bit subchannels each)",
+    "spec"
+   ],
+   [
+    "DIMMs",
+    "2 × 32 GB",
+    "assumed"
+   ],
+   [
+    "Speed",
+    "unknown (reading it needs root); official CPU support is DDR5-5200",
+    "assumed"
+   ],
+   [
+    "Effective read",
+    "≈ 60 GB/s, from CPU expert decoding (395 MiB per token in 6-7 ms)",
+    "measured"
+   ]
+  ],
+  "channels": [
+   {
+    "label": "DDR5 A",
+    "gbps": 30.0,
+    "conf": "measured",
+    "note": "about half of the ≈60 GB/s measured",
+    "id": "a",
+    "dimms": 1
+   },
+   {
+    "label": "DDR5 B",
+    "gbps": 30.0,
+    "conf": "measured",
+    "id": "b",
+    "dimms": 1
+   }
+  ],
+  "igpu_bytes": 2147483648
+ },
+ "gpus": [
+  {
+   "id": "gpu",
+   "label": "Radeon RX 9070 XT",
+   "specs": [
+    [
+     "Card",
+     "PowerColor Reaper RX 9070 XT 16 GB",
+     "measured"
+    ],
+    [
+     "Chip",
+     "Navi 48, RDNA 4, TSMC N4P, 356.5 mm², 53.9 B transistors",
+     "spec"
+    ],
+    [
+     "Compute",
+     "64 CUs, 4096 stream processors, 128 AI and 64 ray accelerators",
+     "spec"
+    ],
+    [
+     "Clocks",
+     "2.40 GHz game, 2.97 GHz boost",
+     "spec"
+    ],
+    [
+     "Throughput",
+     "48.7 TFLOPS FP32 · 389 TOPS INT8 · 778 TOPS INT4 (boost)",
+     "spec"
+    ],
+    [
+     "Caches",
+     "L1 128 KB per shader array, L2 8 MB, Infinity Cache 64 MB",
+     "spec"
+    ],
+    [
+     "Power",
+     "capped at 317 W (card max 340 W, AMD reference 304 W)",
+     "measured"
+    ],
+    [
+     "Host link",
+     "PCIe 5.0 x16 through the card's own PCIe switch, 16 GB Resizable BAR",
+     "measured"
+    ]
+   ],
+   "die": {
+    "label": "Navi 48",
+    "units": 64,
+    "unit": "CU",
+    "groups": 4,
+    "group_label": "SE",
+    "detail": "Navi 48: 64 CUs, 8 MB L2, 64 MB Infinity Cache",
+    "l2": "L2 · 8 MB",
+    "cache": "Infinity Cache · 64 MB (ring)",
+    "note": "4 shader engines × 2 arrays is assumed; the sources read did not state it",
+    "fp32_tflops": 48.7
+   },
+   "memory": {
+    "label": "GDDR6 · 16 GB",
+    "type": "GDDR6",
+    "bytes": 17179869184,
+    "visible_bytes": 17096572928,
+    "chips": 8,
+    "chip_label": "GDDR6 · 2 GB",
+    "chip_detail": "2 GB, 32-bit",
+    "specs": [
+     [
+      "Capacity",
+      "16 GB GDDR6 (15.92 GiB usable)",
+      "measured"
+     ],
+     [
+      "Bus",
+      "256-bit, 20 Gbps per pin, 640 GB/s",
+      "spec"
+     ],
+     [
+      "Chips",
+      "8 × 2 GB, one per 32-bit channel pair",
+      "assumed"
+     ],
+     [
+      "Memory clock",
+      "1258 MHz (20 Gbps effective)",
+      "measured"
+     ]
+    ],
+    "link": {
+     "label": "GDDR6 256-bit",
+     "gbps": 640.0,
+     "conf": "spec"
+    }
+   },
+   "link": {
+    "label": "PCIe 5.0 ×16",
+    "gbps": 63.0,
+    "conf": "measured",
+    "note": "32 GT/s × 16 lanes from the CPU to the card's PCIe switch and on to the GPU; all three links confirmed in sysfs",
+    "gen": 5,
+    "lanes": 16
+   },
+   "switch": {
+    "label": "switch",
+    "detail": "The card's PCIe switch (upstream and downstream port, both PCIe 5.0 ×16)"
+   }
+  }
+ ],
+ "chipsets": [
+  {
+   "id": "cs1",
+   "label": "Chipset 1 · Promontory 21",
+   "short": "Chipset 1",
+   "specs": [
+    [
+     "Chip",
+     "AMD Promontory 21 (X670E has two, daisy-chained)",
+     "spec"
+    ],
+    [
+     "Uplink",
+     "PCIe 4.0 x4 to the CPU, 7.9 GB/s",
+     "measured"
+    ],
+    [
+     "Lanes",
+     "12 × PCIe 4.0",
+     "spec"
+    ],
+    [
+     "Also here",
+     "USB 3.2, SATA (the 1 TB hard disk)",
+     "measured"
+    ]
+   ],
+   "uplink": {
+    "label": "PCIe 4.0 ×4",
+    "gbps": 7.88,
+    "conf": "measured",
+    "to": "cpu",
+    "gen": 4,
+    "lanes": 4
+   },
+   "extras": "also: USB 3.2 · SATA"
+  },
+  {
+   "id": "cs2",
+   "label": "Chipset 2 · Promontory 21",
+   "short": "Chipset 2",
+   "specs": [
+    [
+     "Chip",
+     "AMD Promontory 21",
+     "spec"
+    ],
+    [
+     "Uplink",
+     "PCIe 4.0 x4 to chipset 1",
+     "measured"
+    ],
+    [
+     "Also here",
+     "2.5GbE (RTL8125), USB 3.2, SATA",
+     "measured"
+    ]
+   ],
+   "extras": "also: 2.5GbE · USB 3.2 · SATA",
+   "uplink": {
+    "label": "PCIe 4.0 ×4",
+    "gbps": 7.88,
+    "conf": "measured",
+    "to": "cs1",
+    "gen": 4,
+    "lanes": 4
+   }
+  }
+ ],
+ "storage": [
+  {
+   "id": "nvme0",
+   "label": "Force MP500 · 480 GB",
+   "short": "Force MP500",
+   "bytes": 480000000000,
+   "on": "cs2",
+   "models": true,
+   "read_gbps": 2.0,
+   "specs": [
+    [
+     "Drive",
+     "Corsair Force MP500, Phison E7 controller",
+     "measured"
+    ],
+    [
+     "Link",
+     "PCIe 3.0 x4 (3.9 GB/s) behind both chipset chips",
+     "measured"
+    ],
+    [
+     "Holds",
+     "the system and the model files",
+     "measured"
+    ],
+    [
+     "Cold read",
+     "2.0 GB/s sequential (1.98 GB in 0.98 s)",
+     "measured"
+    ]
+   ],
+   "link": {
+    "label": "PCIe 3.0 ×4",
+    "gbps": 3.94,
+    "conf": "measured",
+    "gen": 3,
+    "lanes": 4
+   },
+   "read_conf": "measured"
+  },
+  {
+   "id": "nvme1",
+   "label": "Crucial P3 · 500 GB",
+   "short": "Crucial P3",
+   "bytes": 500000000000,
+   "on": "cs2",
+   "specs": [
+    [
+     "Drive",
+     "Crucial P3 CT500P3SSD8 (DRAM-less)",
+     "measured"
+    ],
+    [
+     "Link",
+     "PCIe 3.0 x2 (2.0 GB/s): the slot gives two lanes",
+     "measured"
+    ],
+    [
+     "Holds",
+     "container images and model caches",
+     "measured"
+    ]
+   ],
+   "link": {
+    "label": "PCIe 3.0 ×2",
+    "gbps": 1.97,
+    "conf": "measured",
+    "gen": 3,
+    "lanes": 2
+   }
+  },
+  {
+   "id": "sda",
+   "type": "sata",
+   "label": "Seagate ST1000LM049 · 1 TB",
+   "short": "ST1000LM049",
+   "bytes": 1000204886016,
+   "on": "cs1",
+   "specs": [
+    [
+     "Drive",
+     "Seagate ST1000LM049-2GH1, a hard disk (rotational)",
+     "measured"
+    ],
+    [
+     "Link",
+     "SATA 6 Gb/s, from chipset 1's own SATA controller",
+     "measured"
+    ],
+    [
+     "Holds",
+     "a data partition",
+     "measured"
+    ]
+   ],
+   "link": {
+    "bus": "sata",
+    "label": "SATA III",
+    "gbps": 0.6,
+    "conf": "measured",
+    "note": "6.0 Gb/s negotiated (8b/10b coding: 0.6 GB/s); a hard disk reads well below that"
+   }
+  }
+ ],
+ "slots": [
+  {
+   "id": "m2cpu",
+   "label": "M.2 · CPU lanes",
+   "short": "M.2 (CPU)",
+   "detail": "empty · PCIe 5.0 ×4",
+   "on": "cpu",
+   "specs": [
+    [
+     "Slot",
+     "M.2 on CPU lanes, PCIe 5.0 x4 (15.8 GB/s)",
+     "measured"
+    ],
+    [
+     "State",
+     "empty",
+     "measured"
+    ]
+   ],
+   "link": {
+    "label": "PCIe 5.0 ×4 · unused",
+    "gbps": 15.8,
+    "conf": "measured",
+    "gen": 5,
+    "lanes": 4
+   }
+  }
+ ]
+}

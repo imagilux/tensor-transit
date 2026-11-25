@@ -1,0 +1,41 @@
+# Tensor Transit
+
+Watch a local LLM run on real hardware: weights, KV cache and activations moving between disk, RAM, CPU, GPU and VRAM, from loading the model to writing the answer. Plan where each layer lives.
+
+**Open it: https://www.imagilux.org/tensor-transit/**
+
+- **Play a scenario.** The default one starts with the model file on disk, loads it, reads a 1,024-token prompt and
+  writes the answer. Every transfer rides the real buses (NVMe, chipset, PCIe, DDR5, GDDR6) at its modelled speed, and
+  every allocation fills tiles on the RAM, VRAM and drive maps. Phases play at their own pace; the step card explains
+  what each step is for.
+- **Zoom in** on any part: CPU dies and cores, the GPU's compute units and memory chips, chipsets, drives. Click it
+  again to zoom back out.
+- **Plan placement.** Move a model's layers between VRAM and RAM and see whether it fits, how fast it should decode,
+  and the `llama-server` or `vllm serve` flags for it; then simulate the plan.
+- **Other machines and models.** Switch machines from the top right, or import a machine description. Read a GGUF
+  model's shape from its header, in the browser (nothing is uploaded).
+
+Timings come from measurements on the bundled machine (a Ryzen 7 7700X with an RX 9070 XT and 64 GB of DDR5, running
+Inkling 2 Mini with llama.cpp and Gemma 4 12B with vLLM). Every figure is tagged *measured*, *spec* or *assumed*;
+on other machines, timings are derived from those measurements and marked as estimates.
+
+## Run it locally
+
+It is a static page (three.js from a CDN, no build step):
+
+```bash
+python3 -m http.server 8000
+```
+
+then open http://localhost:8000. Anything you add (machines, models, plans) stays in your browser.
+
+## Data
+
+- `data/machines/*.json`: machine descriptions (`tensor-transit/machine/2`): CPU dies, memory channels, GPUs with
+  their memory and host link, chipsets, drives and what each hangs off. The map is laid out from them.
+- `data/models/*.json`: model shapes (`tensor-transit/model/1`): layers, experts, attention types, tensor sizes.
+- `data/scenarios/*.json`: what moves where and when (`tensor-transit/scenario/1`).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
