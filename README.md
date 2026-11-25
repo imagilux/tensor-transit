@@ -36,6 +36,10 @@ then open http://localhost:8000. Anything you add (machines, models, plans) stay
 - `data/models/*.json`: model shapes (`tensor-transit/model/1`): layers, experts, attention types, tensor sizes.
 - `data/scenarios/*.json`: what moves where and when (`tensor-transit/scenario/1`).
 
+The page itself is `index.html` with its resources in `assets/`: stylesheets in `assets/css`, the icon sprite and
+favicon in `assets/img`, and the two fonts in `assets/fonts`.
+
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The fonts in `assets/fonts` (Big Shoulders Stencil Display, JetBrains Mono) are under
+the SIL Open Font License 1.1; their licenses sit next to them.

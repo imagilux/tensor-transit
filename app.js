@@ -20,9 +20,10 @@ const HIDDEN_KEY = 'tensor-transit:hidden'; // built-ins you removed (mirrors pr
 const MACHINE_KEY = 'tensor-transit:machine'; // the machine shown
 const MY_MACHINES_KEY = 'tensor-transit:my-machines'; // machines you added, kept here when the shared store is out
 const DEFAULT_MACHINE = REF.machine; // the bundled machine, the one the calibration was measured on
-// A static copy of the page (GitHub Pages, set by tools/build_site.py) has no channel to Claude: it drops the ideas
-// panel and the "Ask Claude" / "Send to Claude" entries. On claude.ai (and in the local preview) they stay.
-const STATIC = !!window.TT_STATIC;
+// A static copy of the page (GitHub Pages: tools/build_site.py adds <meta name="tensor-transit:mode" content="static">)
+// has no channel to Claude: it drops the ideas panel and the "Ask Claude" / "Send to Claude" entries. On claude.ai
+// (and in the local preview) they stay.
+const STATIC = (document.querySelector('meta[name="tensor-transit:mode"]') || {}).content === 'static';
 const unlessStatic = (entry) => (STATIC ? null : entry);
 const S = {
   bundledModels: new Map(), dbModels: new Map(), localModels: new Map(), localScenarios: new Map(),
@@ -1320,18 +1321,10 @@ function sendPlan() {
 // Removing depends on where an item comes from: the shared store's copy (Claude's or yours) is deleted there,
 // yours in this browser and your plans are deleted here, and a built-in (part of the published page) is hidden.
 // Every removal can be undone for a few seconds.
-const ICONS = {
-  x: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  details: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="2.5" width="11" height="11"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/></g></svg>',
-  key: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><rect x="2.5" y="3" width="3" height="3"/><rect x="2.5" y="7" width="3" height="3"/><rect x="2.5" y="11" width="3" height="3" opacity=".45"/></g><path d="M7.5 4.5h6M7.5 8.5h6M7.5 12.5h4" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
-  plan: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 8h11M8 3v10"/></g></svg>',
-  file: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
-  chip: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="4" y="4" width="8" height="8" rx="1.2"/><path d="M6 1.8v2.2M10 1.8v2.2M6 12v2.2M10 12v2.2M1.8 6h2.2M1.8 10h2.2M12 6h2.2M12 10h2.2"/></g></svg>',
-  ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5a1.5 1.5 0 0 1-1.5 1.5H7.2L4.5 13v-2.5H4A1.5 1.5 0 0 1 2.5 9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
-  restore: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4M3.2 2.6v2.6h2.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-};
-function icon(name) { const span = document.createElement('span'); span.className = 'ico'; span.innerHTML = ICONS[name]; return span; }
+// Icons live in one sprite (assets/img/icons.svg) and draw in currentColor.
+const SPRITE = 'assets/img/icons.svg';
+const iconSvg = (name) => `<svg aria-hidden="true"><use href="${SPRITE}#${name}"/></svg>`;
+function icon(name) { const span = document.createElement('span'); span.className = 'ico'; span.innerHTML = iconSvg(name); return span; }
 
 let toastTimer = null;
 function toast(text, undo) {
@@ -1587,7 +1580,7 @@ async function addModel(m) {
 }
 
 // ----- machines: the switcher, adding and removing -----
-const CARET = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CARET = iconSvg('caret-down');
 function renderMachineBox() {
   const box = $('machine-box');
   if (!box || !S.machine) return;
