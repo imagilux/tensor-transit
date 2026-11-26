@@ -2,9 +2,9 @@
  "schema": "tensor-transit/machine/2",
  "id": "workstation",
  "name": "Workstation",
- "summary": "Ryzen 7 7700X · RX 9070 XT · 64 GB DDR5",
+ "summary": "Ryzen 7 7700X · RX 9070 XT + RX 6600 · 64 GB DDR5",
  "board": "ASRock X670E PG Lightning",
- "note": "Read from this machine on 2026-11-25 (lspci, sysfs, lscpu, /proc/meminfo) unless a value says otherwise. 'measured' = taken on this machine, 'spec' = vendor or reference figure, 'assumed' = not confirmed.",
+ "note": "Read from this machine on 2026-11-25 (lspci, sysfs, lscpu, /proc/meminfo), and again on 2026-11-26 after a second GPU was added and the models drive moved, unless a value says otherwise. 'measured' = taken on this machine, 'spec' = vendor or reference figure, 'assumed' = not confirmed.",
  "cpu": {
   "label": "Ryzen 7 7700X",
   "specs": [
@@ -29,9 +29,9 @@
     "spec"
    ],
    [
-    "PCIe 5.0",
-    "28 lanes: x16 GPU, x4 M.2, x4 M.2, x4 chipset",
-    "spec"
+    "PCIe lanes",
+    "28: x16 RX 9070 XT, x4 RX 6600 (second slot, at PCIe 4.0), x4 M.2 (empty), x4 chipset",
+    "measured"
    ],
    [
     "TDP",
@@ -165,7 +165,7 @@
     "detail": "Navi 48: 64 CUs, 8 MB L2, 64 MB Infinity Cache",
     "l2": "L2 · 8 MB",
     "cache": "Infinity Cache · 64 MB (ring)",
-    "note": "4 shader engines × 2 arrays is assumed; the sources read did not state it",
+    "note": "4 shader engines of 2 arrays each, as the driver reports them (KFD topology)",
     "fp32_tflops": 48.7
    },
    "memory": {
@@ -216,6 +216,107 @@
     "label": "switch",
     "detail": "The card's PCIe switch (upstream and downstream port, both PCIe 5.0 ×16)"
    }
+  },
+  {
+   "id": "gpu1",
+   "label": "Radeon RX 6600",
+   "specs": [
+    [
+     "Card",
+     "Sapphire Radeon RX 6600 8 GB",
+     "measured"
+    ],
+    [
+     "Chip",
+     "Navi 23, RDNA 2 (gfx1032)",
+     "measured"
+    ],
+    [
+     "Compute",
+     "28 CUs (1,792 stream processors) in 2 shader engines",
+     "measured"
+    ],
+    [
+     "Throughput",
+     "8.93 TFLOPS FP32 at AMD's reference boost",
+     "spec"
+    ],
+    [
+     "Caches",
+     "L2 2 MB, Infinity Cache 32 MB",
+     "spec"
+    ],
+    [
+     "Host link",
+     "PCIe 4.0 x4 from the CPU (7.9 GB/s) through the card's own PCIe switch: the second slot is wired for four lanes, the card could use eight",
+     "measured"
+    ]
+   ],
+   "die": {
+    "label": "Navi 23",
+    "units": 28,
+    "unit": "CU",
+    "groups": 2,
+    "group_label": "SE",
+    "fp32_tflops": 8.93,
+    "detail": "Navi 23: 28 CUs, 2 MB L2, 32 MB Infinity Cache",
+    "l2": "L2 · 2 MB",
+    "cache": "Infinity Cache · 32 MB (ring)",
+    "note": "2 shader engines, as the driver reports them (KFD topology)"
+   },
+   "memory": {
+    "label": "GDDR6 · 8 GB",
+    "type": "GDDR6",
+    "bytes": 8589934592,
+    "visible_bytes": 8573157376,
+    "chips": 4,
+    "chip_label": "GDDR6 · 2 GB",
+    "chip_detail": "2 GB, 32-bit",
+    "specs": [
+     [
+      "Capacity",
+      "8 GB GDDR6 (7.98 GiB usable)",
+      "measured"
+     ],
+     [
+      "Bus",
+      "128-bit, 14 Gbps per pin, 224 GB/s",
+      "spec"
+     ],
+     [
+      "Memory clock",
+      "875 MHz (14 Gbps effective)",
+      "measured"
+     ],
+     [
+      "Chip vendor",
+      "Hynix",
+      "measured"
+     ],
+     [
+      "Chips",
+      "4 × 2 GB, one per 32-bit channel",
+      "assumed"
+     ]
+    ],
+    "link": {
+     "label": "GDDR6 128-bit",
+     "gbps": 224,
+     "conf": "spec"
+    }
+   },
+   "link": {
+    "label": "PCIe 4.0 ×4",
+    "gbps": 7.88,
+    "conf": "measured",
+    "gen": 4,
+    "lanes": 4,
+    "note": "four CPU lanes to the card's PCIe switch and on to the GPU; the card supports PCIe 4.0 x8, the slot gives four"
+   },
+   "switch": {
+    "label": "switch",
+    "detail": "The card's PCIe switch (upstream and downstream port)"
+   }
   }
  ],
  "chipsets": [
@@ -241,7 +342,7 @@
     ],
     [
      "Also here",
-     "USB 3.2, SATA (the 1 TB hard disk)",
+     "USB 3.2, SATA (the 1 TB hard disk), and the models drive's M.2 slot",
      "measured"
     ]
    ],
@@ -293,7 +394,7 @@
    "label": "Force MP500 · 480 GB",
    "short": "Force MP500",
    "bytes": 480000000000,
-   "on": "cs2",
+   "on": "cs1",
    "models": true,
    "read_gbps": 2.0,
    "specs": [
@@ -304,7 +405,7 @@
     ],
     [
      "Link",
-     "PCIe 3.0 x4 (3.9 GB/s) behind both chipset chips",
+     "PCIe 3.0 x4 (3.9 GB/s) behind chipset 1 (an M.2 slot of the first chipset chip since 2026-11-26; before, behind both chips)",
      "measured"
     ],
     [
@@ -314,7 +415,7 @@
     ],
     [
      "Cold read",
-     "2.0 GB/s sequential (1.98 GB in 0.98 s)",
+     "2.0 GB/s sequential (1.98 GB in 0.98 s), measured before the move, behind both chipset chips",
      "measured"
     ]
    ],

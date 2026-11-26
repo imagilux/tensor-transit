@@ -100,10 +100,12 @@ export function compileMachine(d) {
     links.push(link);
     return id;
   });
-  // ---- GPUs: cards to the right of the CPU, stacked downwards
+  // ---- GPUs: cards to the right of the CPU; more GPUs stack upwards (below the first one is where a chipset's
+  // drives go), each linked from the I/O die's right edge a little higher than the one before
+  const up = Math.min(40, (iodTop - 45) / Math.max(1, (d.gpus || []).length - 1)); // exits on the I/O die's right edge
   const gpus = (d.gpus || []).map((g, k) => {
     const id = k === 0 ? 'gpu' : `gpu${k}`, dieId = k === 0 ? 'die' : `die${k}`, memId = k === 0 ? 'vram' : `vram${k}`;
-    const gx = right + 290 + 235, gy = 40 - 380 * k;
+    const gx = right + 290 + 235, gy = 40 + 380 * k;
     const die = g.die || {}, mem = g.memory;
     nodes[id] = { label: g.label || 'GPU', kind: 'gpu', x: gx, y: gy, w: 470, h: 320, specs: g.specs || [], switch: g.switch || null, memory: memId, die: dieId };
     nodes[dieId] = { label: die.label || 'GPU die', kind: 'die', parent: id, x: gx, y: gy, w: 130, h: 130, cus: die.units || 64, shader_engines: die.groups || 4,
@@ -115,7 +117,7 @@ export function compileMachine(d) {
     const host = pcie(g.link || { gen: 4, lanes: 16 }, 'device');
     const linkId = k === 0 ? 'pcie-gpu' : `pcie-gpu${k}`;
     const path = k === 0 ? [[iodRight, 40], [gx - 65, 40]]
-      : [[iodRight, 40 - 45 * k], [gx - 275 + 20 * k, 40 - 45 * k], [gx - 275 + 20 * k, gy], [gx - 65, gy]];
+      : [[iodRight, 40 + up * k], [gx - 275 + 20 * k, 40 + up * k], [gx - 275 + 20 * k, gy], [gx - 65, gy]];
     links.push({ id: linkId, a: 'iod', b: id, ...host, path });
     const ml = mem.link || {};
     const gddr = { id: k === 0 ? 'gddr' : `gddr${k}`, a: dieId, b: memId, label: ml.label || `${mem.type || 'VRAM'}${mem.bus_bits ? ` ${mem.bus_bits}-bit` : ''}`,
@@ -172,17 +174,19 @@ export function compileMachine(d) {
         const x0 = cs.x + (j - c) * Math.min(120, (cs.w - 40) / Math.max(1, n - 1)), ey = cs.y - cs.h / 2 - 38 - 12 * (c - Math.abs(j - c));
         path = [[x0, cs.y - cs.h / 2], [x0, ey], [px, ey], [px, py + h / 2]];
       } else {
-        // a row right of the chipset, far enough for the first link's label: the first drive straight across,
-        // the next ones reached over the top of the drives before them
-        const cs = nodes[on];
-        px = cs.x + 470 + 240 * j; py = cs.y;
+        // a column right of the chipset, far enough for the first link's label (names of side-by-side drives ran
+        // into each other): the first drive straight across, each next one a row lower, its path leaving the
+        // chipset's right edge lower and turning down closer to it than the one before, so none cross. Link labels
+        // go under their line: the chipset's name, at the top of its card, can reach past the card
+        const cs = nodes[on], edge = cs.x + cs.w / 2;
+        px = cs.x + 470; py = cs.y - 95 * j;
         if (j === 0) {
-          // its label under the line: the chipset's name, at the top of its card, can reach past the card
-          path = [[cs.x + cs.w / 2, py], [px - w / 2, py]];
-          labelAt = [Math.trunc((cs.x + cs.w / 2 + px - w / 2) / 2), py - 13, 'c'];
+          path = [[edge, py], [px - w / 2, py]];
+          labelAt = [Math.trunc((edge + px - w / 2) / 2), py - 13, 'c'];
         } else {
-          const x0 = cs.x + cs.w / 2 - 20 - 14 * (j - 1), ey = cs.y + cs.h / 2 + 22 + 10 * (j - 1);
-          path = [[x0, cs.y + cs.h / 2], [x0, ey], [px, ey], [px, py + h / 2]];
+          const ey = cs.y - 10 - 8 * (j - 1), xd = edge + 40 - 12 * (j - 1);
+          path = [[edge, ey], [xd, ey], [xd, py], [px - w / 2, py]];
+          labelAt = [Math.trunc((xd + px - w / 2) / 2), py - 13, 'c'];
         }
       }
       nodes[x.id] = { label: x.label || x.id, kind: x._kind, x: px, y: py, w, h, short: x.short || x.label || x.id, specs: x.specs || [] };

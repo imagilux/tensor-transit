@@ -434,11 +434,11 @@ function fileOrder(model, parts) {
   return [...parts].sort((a, b) => at(a) - at(b));
 }
 
-// The drive the model file sits on: the one its location names if this machine has it, else the machine's models drive.
+// The drive the model file loads from: the machine's models drive (the one marked `models`, else its first drive);
+// without a machine, the drive the model's location names. Drive ids are per machine (a scan names them as the
+// kernel does, and the kernel renumbers drives), so the machine decides, not the model.
 function modelDisk(model, machine) {
   const named = (model.location || '').split(':')[0];
-  const drives = (machine && machine.storage) || [];
-  if (named && (!drives.length || drives.includes(named))) return named;
   return (machine && machine.modelsDrive) || named || 'nvme0';
 }
 

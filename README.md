@@ -15,8 +15,8 @@ Watch a local LLM run on real hardware: weights, KV cache and activations moving
 - **Other machines and models.** Switch machines from the top right, or import a machine description. Read a GGUF
   model's shape from its header, in the browser (nothing is uploaded).
 
-Timings come from measurements on the bundled machine (a Ryzen 7 7700X with an RX 9070 XT and 64 GB of DDR5, running
-Inkling 2 Mini with llama.cpp and Gemma 4 12B with vLLM). Every figure is tagged *measured*, *spec* or *assumed*;
+Timings come from measurements on the bundled machine (a Ryzen 7 7700X with 64 GB of DDR5, running Inkling 2 Mini
+with llama.cpp and Gemma 4 12B with vLLM on its RX 9070 XT; its second GPU, an RX 6600, is drawn but not used yet). Every figure is tagged *measured*, *spec* or *assumed*;
 on other machines, timings are derived from those measurements and marked as estimates.
 
 ## Run it locally
