@@ -14,12 +14,13 @@ export function el(tag, attrs = {}, ...kids) {
   return e;
 }
 
-// Which device holds each layer's FFN / experts in this scenario.
+// Which device holds each layer's FFN / experts in this scenario: the first GPU ('vram'), a second GPU ('vram1')
+// or RAM. A load scenario passes every part through the page cache, so the GPU regions are looked up first.
 export function placementOf(model, P) {
   const out = [];
   for (const l of model.layers) {
     const part = model.kind === 'moe' ? 'exp' : 'ffn';
-    out.push(P && P.regions.has(`v:L${l.i}.${part}`) ? 'vram' : P && P.regions.has(`pc:L${l.i}.${part}`) ? 'ram' : 'vram');
+    out.push(P && P.regions.has(`v:L${l.i}.${part}`) ? 'vram' : P && P.regions.has(`v1:L${l.i}.${part}`) ? 'vram1' : P && P.regions.has(`pc:L${l.i}.${part}`) ? 'ram' : 'vram');
   }
   return out;
 }
@@ -39,8 +40,9 @@ export function drawModel(canvas, model, place, active) {
   g.clearRect(0, 0, W, H);
   const font = css('--font-mono');
   g.font = `9.5px ${font}`; g.textBaseline = 'middle';
-  const ink3 = css('--ink-3'), attnC = css('--k-attn'), vramC = moe ? css('--k-exp') : css('--k-ffn'), ramC = css('--k-cache');
+  const ink3 = css('--ink-3'), attnC = css('--k-attn'), vramC = moe ? css('--k-exp') : css('--k-ffn'), ramC = css('--k-cache'), gpu2C = css('--k-gpu2');
   const hot = css('--hot'), soft = css('--accent-soft'), free = css('--k-free');
+  const whereC = (w) => (w === 'ram' ? ramC : w === 'vram1' ? gpu2C : vramC); // by where the layer's experts or MLP live
   const xL = 0, xA = 28, wA = 20, xE = xA + wA + 8, right = model.loop ? 30 : 6;
   const wE = W - xE - right;
   g.fillStyle = ink3;
@@ -61,7 +63,7 @@ export function drawModel(canvas, model, place, active) {
       const picks = active && active.layer === i && active.experts ? new Set(active.experts) : null;
       for (let k = 0; k < n; k++) {
         const cx = xE + (k % per) * cw, cy = y + 1 + Math.floor(k / per) * (ch + 1);
-        g.fillStyle = picks && picks.has(k) ? hot : place[i] === 'ram' ? ramC : vramC;
+        g.fillStyle = picks && picks.has(k) ? hot : whereC(place[i]);
         g.globalAlpha = picks && picks.has(k) ? 1 : 0.55;
         g.fillRect(cx, cy, Math.max(1, cw - 0.6), ch);
       }
@@ -69,7 +71,7 @@ export function drawModel(canvas, model, place, active) {
     } else {
       const maxB = Math.max(...model.layers.map((x) => (x.groups.ffn || { bytes: 0 }).bytes));
       const w = ((l.groups.ffn || { bytes: 0 }).bytes / maxB) * wE;
-      g.fillStyle = place[i] === 'ram' ? ramC : vramC;
+      g.fillStyle = whereC(place[i]);
       g.globalAlpha = active && active.layer === i ? 1 : 0.6;
       g.fillRect(xE, y + 2, w, rowH - 4);
       g.globalAlpha = 1;

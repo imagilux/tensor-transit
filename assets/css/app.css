@@ -6,7 +6,7 @@
   --ok: #1f8a65; --warn: #c08532; --hot: #db704b; --bad: #dc2626; --dot: #dbe3f4; --arc-c1: var(--accent);
   /* data kinds */
   --k-attn: #0053fd; --k-exp: #7f74c9; --k-ffn: #3f7bff; --k-head: #2b3f9e; --k-kv: #1f8a65; --k-comp: #c08532;
-  --k-cache: #4c7f8c; --k-file: #8b93a7; --k-os: #c9d2e6; --k-res: #aab4c9; --k-vis: #cf806d; --k-act: #db704b; --k-free: #eef2fb;
+  --k-cache: #4c7f8c; --k-file: #8b93a7; --k-os: #c9d2e6; --k-res: #aab4c9; --k-vis: #cf806d; --k-act: #db704b; --k-free: #eef2fb; --k-gpu2: #b5559a;
   /* buses */
   --l-pcie5: #0053fd; --l-pcie4: #5b8dff; --l-pcie3: #97b3f2; --l-ddr: #1f8a65; --l-gddr: #7f74c9; --l-fabric: #8b93a7;
   --font-ui: 'Segoe WPC', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
@@ -20,7 +20,7 @@
     --line: #20242d; --line-2: #2c323e; --accent: #4f8cff; --accent-2: #7fa8ff; --accent-soft: rgba(79, 140, 255, 0.13);
     --ok: #55a583; --warn: #d9a24f; --hot: #e88a62; --bad: #ef4444; --dot: #1a1e27; --arc-c1: var(--ink);
     --k-attn: #4f8cff; --k-exp: #a39bdc; --k-ffn: #7fa8ff; --k-head: #8fa3f0; --k-kv: #55a583; --k-comp: #d9a24f;
-    --k-cache: #6f9ba6; --k-file: #6e768a; --k-os: #2f3542; --k-res: #3b4252; --k-vis: #e09a88; --k-act: #e88a62; --k-free: #222734;
+    --k-cache: #6f9ba6; --k-file: #6e768a; --k-os: #2f3542; --k-res: #3b4252; --k-vis: #e09a88; --k-act: #e88a62; --k-free: #222734; --k-gpu2: #d58fc4;
     --l-pcie5: #4f8cff; --l-pcie4: #7fa8ff; --l-pcie3: #4d6290; --l-ddr: #55a583; --l-gddr: #a39bdc; --l-fabric: #6e768a;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
@@ -31,7 +31,7 @@
   --line: #20242d; --line-2: #2c323e; --accent: #4f8cff; --accent-2: #7fa8ff; --accent-soft: rgba(79, 140, 255, 0.13);
   --ok: #55a583; --warn: #d9a24f; --hot: #e88a62; --bad: #ef4444; --dot: #1a1e27; --arc-c1: var(--ink);
   --k-attn: #4f8cff; --k-exp: #a39bdc; --k-ffn: #7fa8ff; --k-head: #8fa3f0; --k-kv: #55a583; --k-comp: #d9a24f;
-  --k-cache: #6f9ba6; --k-file: #6e768a; --k-os: #2f3542; --k-res: #3b4252; --k-vis: #e09a88; --k-act: #e88a62; --k-free: #222734;
+  --k-cache: #6f9ba6; --k-file: #6e768a; --k-os: #2f3542; --k-res: #3b4252; --k-vis: #e09a88; --k-act: #e88a62; --k-free: #222734; --k-gpu2: #d58fc4;
   --l-pcie5: #4f8cff; --l-pcie4: #7fa8ff; --l-pcie3: #4d6290; --l-ddr: #55a583; --l-gddr: #a39bdc; --l-fabric: #6e768a;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
@@ -245,7 +245,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .controls select { border: 1px solid var(--line-2); background: var(--card); border-radius: 0; padding: 2px 6px; }
 .controls .grow { flex: 1; }
 .controls .title { color: var(--ink-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 46%; }
-#tl { width: 100%; height: 150px; display: block; cursor: col-resize; touch-action: none; }
+/* --tl-extra: set by the timeline for a machine with more lanes than the usual eight (a second GPU adds three) */
+#tl { width: 100%; height: calc(150px + var(--tl-extra, 0px)); display: block; cursor: col-resize; touch-action: none; }
 /* ---------- status bar ---------- */
 #status { grid-area: status; display: flex; gap: 16px; align-items: center; height: 26px; font-size: 11.5px; color: var(--ink-2);
   border-top: 1px solid var(--line); background: var(--side); padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
@@ -323,6 +324,7 @@ details.pl-how summary { cursor: pointer; font-size: 11.5px; color: var(--ink-2)
 .cell span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell.vram { background: color-mix(in srgb, var(--k-exp) 15%, var(--card)); border-color: color-mix(in srgb, var(--k-exp) 45%, transparent); }
 .cell.ram { background: color-mix(in srgb, var(--k-cache) 18%, var(--card)); border-color: color-mix(in srgb, var(--k-cache) 50%, transparent); }
+.cell.vram1 { background: color-mix(in srgb, var(--k-gpu2) 17%, var(--card)); border-color: color-mix(in srgb, var(--k-gpu2) 50%, transparent); }
 .cell:disabled { cursor: default; opacity: 0.75; }
 .loopmark { color: var(--ink-3); font-size: 9.5px; margin-left: 2px; }
 .mobile-only { display: none; }
@@ -358,7 +360,7 @@ details.pl-how summary { cursor: pointer; font-size: 11.5px; color: var(--ink-2)
   .crumbs { min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }
   .crumbs::-webkit-scrollbar { display: none; }
   .topbar > .btn { flex: none; }
-  #tl { height: 120px; }
+  #tl { height: calc(120px + var(--tl-extra, 0px)); }
   .controls .title { display: none; }
   #st-focus, #st-hint { display: none; }
   #st-db { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

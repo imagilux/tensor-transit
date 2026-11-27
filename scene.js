@@ -194,7 +194,7 @@ export class Scene {
         this.rect('base', n.x, n.y, n.w, n.h, { fill: '--card', stroke: '--line-2' });
         // the title gives way to the card's memory map, if it has one (a chipset or the CPU keeps it when zoomed)
         const mem = n.memory || id;
-        this.label(n.label, n.x - n.w / 2 + 12, n.y + n.h / 2 - 13, 'node', { align: 'l', show: () => this.px(id) > 90 && !(this.maps[mem] && this.mapVisible(mem)) });
+        this.label(n.label, n.x - n.w / 2 + 12, n.y + n.h / 2 - 13, 'node', { align: 'l', show: () => this.px(id) > 80 && !(this.maps[mem] && this.mapVisible(mem)) });
       }
       this.hit(id, n.x, n.y, n.w, n.h, { focus: id, level: 0, label: n.label });
     }
@@ -283,14 +283,19 @@ export class Scene {
       if (l) blocks.push([`PCIe ×${l.lanes || 16}`, right - 18, l.path[0][1], 26, gid === 'gpu' ? 40 : 30]);
     }
     if (iod.igpu) blocks.push([iod.igpu, iod.x - 13, iod.y, 62, 30]);
-    const below = this.m.links.filter((l) => l.a === 'iod' && l.b !== 'ram' && !(this.nodes[l.b] && this.nodes[l.b].kind === 'gpu'));
-    const xs = below.map((l) => l.path[0][0]).sort((a, b) => a - b);
-    for (const l of below) {
-      const x = l.path[0][0], i = xs.indexOf(x);
-      const room = Math.min(i > 0 ? x - xs[i - 1] : 99, i < xs.length - 1 ? xs[i + 1] - x : 99);
-      const dev = this.nodes[l.b], w = Math.min(dev.kind === 'chipset' ? 26 : 30, room - 6);
-      const name = dev.kind === 'chipset' ? `×${l.lanes || 4}` : `×${l.lanes || 4} ${dev.kind === 'slot' ? 'M.2' : 'NVMe'}`;
-      blocks.push([w >= 24 ? name : `×${l.lanes || 4}`, x, bottom + 13, w, 16]);
+    // ports of what hangs off the die without being memory or a GPU: on the edge their line leaves from (the
+    // bottom one, or the top one for a drive drawn beside the CPU)
+    const ports = this.m.links.filter((l) => l.a === 'iod' && l.b !== 'ram' && !(this.nodes[l.b] && this.nodes[l.b].kind === 'gpu'));
+    const onTop = (l) => l.path[0][1] > iod.y;
+    for (const edge of [ports.filter((l) => !onTop(l)), ports.filter(onTop)]) {
+      const xs = edge.map((l) => l.path[0][0]).sort((a, b) => a - b);
+      for (const l of edge) {
+        const x = l.path[0][0], i = xs.indexOf(x), up = onTop(l);
+        const room = Math.min(i > 0 ? x - xs[i - 1] : 99, i < xs.length - 1 ? xs[i + 1] - x : 99, up ? 30 : 99);
+        const dev = this.nodes[l.b], w = Math.min(dev.kind === 'chipset' ? 26 : 30, room - 6);
+        const name = dev.kind === 'chipset' ? `×${l.lanes || 4}` : `×${l.lanes || 4} ${dev.kind === 'slot' ? 'M.2' : 'NVMe'}`;
+        blocks.push([w >= 24 ? name : `×${l.lanes || 4}`, x, up ? top - 13 : bottom + 13, w, 16]);
+      }
     }
     for (const [name, x, y, w, h] of blocks) {
       this.rect('detail', x, y, w, h, { fill: '--card', stroke: '--line-2' });
@@ -680,7 +685,7 @@ export class Scene {
   }
 
   paintUnits(state, nowMs) {
-    const g = state.units.gpu, c = state.units.cpu;
+    const c = state.units.cpu;
     const kindTok = { attn: '--k-attn', moe: '--k-exp', ffn: '--k-ffn', head: '--k-head', embed: '--k-head', sample: '--k-act' };
     const idle = this.col('--line');
     const k = this.ease(0.2);
@@ -698,12 +703,16 @@ export class Scene {
       }
       return fx;
     };
-    this.gpuFx = this.gpuFx || { level: 0, color: new THREE.Color(), seen: false };
+    this.gpuFx = this.gpuFx || {};
     this.cpuFx = this.cpuFx || { level: 0, color: new THREE.Color(), seen: false };
-    const gf = smooth(this.gpuFx, g), cf = smooth(this.cpuFx, c);
-    // the scenario runs on the first GPU; any other one stays idle
-    const D = this.gpuDraw[(this.m.gpus || [])[0]];
-    if (D) {
+    const cf = smooth(this.cpuFx, c);
+    // every GPU lights up with what it runs (a scenario names the first one `gpu`, the next `gpu1`...); a card
+    // the scenario does not use stays idle
+    (this.m.gpus || []).forEach((gid, gi) => {
+      const D = this.gpuDraw[gid];
+      if (!D) return;
+      const g = state.units[gid] || null;
+      const gf = smooth(this.gpuFx[gid] || (this.gpuFx[gid] = { level: 0, color: new THREE.Color(), seen: false, badgeAt: -1e9 }), g);
       const lit = Math.round(gf.level * D.units);
       const rot = Math.floor((this.vclock * 1000) / 160);
       for (let i = 0; i < D.units; i++) {
@@ -715,15 +724,16 @@ export class Scene {
       dieFill.material.color.copy(this.col('--bg'));
       if (gf.level > 0.01) dieFill.material.color.lerp(gf.color, 0.18 * Math.min(1, gf.level / 0.6));
       // the badge text changes at most twice a second
-      const text = g ? (g.op === 'idle' ? 'GPU waiting · launch & sync' : `GPU · ${shortKind(g)}`) : '';
+      const name = gi ? `GPU ${gi + 1}` : 'GPU';
+      const text = g ? (g.op === 'idle' ? `${name} waiting · launch & sync` : `${name} · ${shortKind(g)}`) : '';
       if (D.dieBadge.el.textContent !== text) {
-        if (nowMs - (this.badgeAt || -1e9) > 500) {
+        if (nowMs - gf.badgeAt > 500) {
           D.dieBadge.el.textContent = text;
           D.dieBadge.el.style.visibility = text ? 'visible' : 'hidden';
-          this.badgeAt = nowMs;
+          gf.badgeAt = nowMs;
         } else this.settling = true;
       }
-    }
+    });
     const threads = Math.round(cf.level * this.cores.length);
     this.cores.forEach((core, i) => {
       const f = core.g.userData.fill;

@@ -1,6 +1,6 @@
-// Placement planner: where each part of a model lives (VRAM or RAM), whether that fits, how fast decoding
-// should be, the llama.cpp / vLLM flags for it, and the scenarios the map plays: one decode token, or the whole
-// story (load from disk or page cache, read a prompt, write an answer).
+// Placement planner: where each part of a model lives (the first GPU's VRAM, a second GPU's, or RAM), whether
+// that fits, how fast decoding should be, the llama.cpp / vLLM flags for it, and the scenarios the map plays: one
+// decode token, or the whole story (load from disk or page cache, read a prompt, write an answer).
 // No DOM here: tools/build_scenarios.mjs runs this file in Node to build the bundled scenarios.
 
 import { figures } from './machine.js';
@@ -20,9 +20,18 @@ export const CAL = {
     ctx_fit: [22000, 124000],
     cbuf_bytes: 1834 * MiB,  // measured: three splits agree (VRAM after load minus weights and KV), 128K ctx, ubatch 512
     os_bytes: 6 * GiB, cpubuf_bytes: 300 * MiB,
+    // a second GPU holding experts and the vision encoder: measured 2026-11-26 with the experts of layers 0 and
+    // 20-23 on it, against the same day's run with them on the CPU
+    gpu2: {
+      pass_ms: 0.311,          // fitted: one expert pass's round trip to the other card (two copies through host memory, two syncs)
+      bw: 179.2e9,             // model: its kernels read VRAM at 80 % of the card's 224 GB/s, the share used for the first GPU
+      batch_bw: 50e9,          // fitted: prompts are read as fast as with op-offload copies from RAM, so a batch pass there costs what that copy cost
+      cbuf_bytes: 267 * MiB,   // measured: its memory after load minus the experts on it (runtime and compute buffers)
+      vision_bytes: 110 * MiB, // measured: what the vision encoder takes there beside its weights
+    },
     // loading (llama-server maps the GGUF with MAP_POPULATE: the whole file is read before any upload)
     load: {
-      disk_bw: 2.0e9,        // measured: cold sequential read of the models drive (dd, 1.98 GB in 0.98 s)
+      disk_bw: 8.5e9,        // measured 2026-11-27: the whole 16.4 GiB file mapped with MAP_POPULATE from the models drive in 2.07 s (2.0e9 on the drive it loaded from before)
       warm_s: 3.34,          // measured: llama-server "model loaded" 3.34 s after start with a warm page cache
       header_s: 0.15,        // estimate: GGUF header and tensor table
       alloc_s: { kv_full: 0.05, kv_swa: 0.02, cbuf: 0.18, vision: 0.04, cpubuf: 0.06 }, // estimates
@@ -38,16 +47,25 @@ export const CAL = {
       { cpu: [0, 1, 2, 3, 20, 21, 22, 23], tps: 26.9, vram: 14109 },
       { cpu: [0, 1, 20, 21, 22, 23], tps: 28.3, vram: 15205 },
       { cpu: [0, 20, 21, 22, 23], tps: 29.3, vram: 15752 },
+      // the two-GPU layout: those experts and the vision encoder on the second GPU. `ref_tps` is the CPU split on
+      // the same day and harness (29.3 two days earlier), `prompt` the prompt-reading speed on a 22K prompt
+      { cpu: [], gpu2: [0, 20, 21, 22, 23], vision: 'vram1', tps: 34.1, vram: 15723, vram1: 5385, day: '2026-11-26', ref_tps: 29.9, prompt: 484 },
     ],
     sources: [
       'measured 2026-11-24 on build b12720 + #32883: 26.9 / 28.3 / 29.3 tok/s with experts of layers 0-3+20-23 / 0-1+20-23 / 0+20-23 on the CPU',
       'measured: 25.2 / 26.5 / 27.2 tok/s at 22K, 23.6 / 24.7 at 67.6K, 23.0 at 124K tokens of context',
       'fit: 23.73 ms + 0.472 ms per CPU expert pass + bytes at 60 GB/s (RAM) or 512 GB/s (VRAM); within 0.13 ms of the three splits',
       'measured: VRAM after load minus weights and KV is 1,834 MiB in all three splits (compute buffers + ROCm runtime)',
+      'measured 2026-11-26 with the experts of layers 0 and 20-23 and the vision encoder on the second GPU: 34.1 tok/s at short context, 31.2 at 22K, 25.5 at 124K; the same day with those experts on the CPU: 29.9, 27.8 and 22.9 (4.2 ms less per token at every depth)',
+      'fit: an expert pass on the second GPU costs 0.311 ms (the round trip between the cards) plus its bytes at 179 GB/s (80 % of that card\'s memory bandwidth). On the 2026-11-24 calibration this gives 33.3 tok/s at short context and 25.5 at 124K: the gain is the measured one, the short-context figure sits 2 % under 34.1 because the CPU split itself ran 2 % faster that day',
+      'measured: the second GPU holds 4,945 MiB after load with those experts (4,678 MiB) on it, and 5,385 MiB with the vision encoder too; the first GPU 15,723 MiB',
     ],
     lifecycle_sources: [
-      'measured: models drive cold read 2.0 GB/s; llama-server "model loaded" 3.34 s after start with a warm page cache (split 0+20-23)',
-      'model: upload rate set so that warm start matches 3.34 s; header parse and reservation times are estimates',
+      'measured 2026-11-27: the models drive, on the CPU\'s own PCIe 5.0 lanes, reads the whole 16.4 GiB file in 2.07 s when it is mapped the way llama-server maps it (8.5 GB/s; 2.0 GB/s on the chipset drive it loaded from before)',
+      'measured: llama-server "model loaded" 3.34 s after start with a warm page cache and the experts of layers 0 and 20-23 on the CPU',
+      'model: upload rate set so that this warm start matches 3.34 s; header parse and reservation times are estimates',
+      'measured 2026-11-27 with those experts and the vision encoder on the second GPU: "model loaded" 4.52 s after a warm start, which the same upload rate gives without any fitting (4.52 s), and 7.40 s after a cold one while two other services were starting (6.63 s modelled). The load itself took 2.16 s longer cold than warm; the model reads the two files in 2.11 s',
+      'measured 2026-11-26: prompts are read at the same speed with those experts on the second GPU as on the CPU (484 against 484 tok/s on a 22K prompt, 184 against 183 on 124K), so a batch pass on the second GPU is given the cost of the copy it replaces',
       'fit: prompt reading costs 1.472 ms per token + 0.0642 µs per token of depth (measured 459 tok/s on a 22K prompt and 183 tok/s on 124K; predicts 274 on 67.6K, 271 measured)',
       'assumed: experts kept in RAM are copied to the GPU once per 512-token batch at 50 GB/s (llama.cpp op offload); three splits read prompts at 453-459 tok/s, so these copies cost little',
       'model: per-pass split of batch time (30 % attention, 70 % experts, depth cost in the full-attention passes) is an assumption; batch totals follow the fit',
@@ -68,7 +86,7 @@ export const CAL = {
 
 // The machine the calibration was measured on, in the figures machine.js derives (tools/check_machine.mjs checks
 // that the bundled description still gives these).
-export const REF = { machine: 'workstation', name: 'Workstation', ram_gbps: 60, gddr_gbps: 640, pcie_gbps: 63, fp32_tflops: 48.7, disk_gbps: 2.0 };
+export const REF = { machine: 'workstation', name: 'Workstation', ram_gbps: 60, gddr_gbps: 640, pcie_gbps: 63, fp32_tflops: 48.7, disk_gbps: 8.5, gddr2_gbps: 224, pcie2_gbps: 7.88 };
 
 // The machine plans are made for. The bundled scenarios, the readout and the map all go through calFor, so
 // switching machines here switches every estimate.
@@ -81,8 +99,37 @@ function baseCal(model) {
   return CAL[model.id] || {
     machine: REF.machine, runtime: model.format === 'gguf' ? 'llama.cpp' : 'vLLM', ctx: Math.min(model.dims.context || 32768, 131072), kv: model.format === 'gguf' ? 'q8_0' : 'fp8',
     gpu_bw: 512e9, ram_bw: 60e9, pcie_bw: 50e9, cpu_pass_ms: 0.5, util: 0.92, act_bytes: 1 * GiB, cbuf_bytes: 1.5 * GiB,
+    gpu2: { pass_ms: 0.311, bw: 179.2e9, batch_bw: 50e9, cbuf_bytes: 267 * MiB, vision_bytes: 110 * MiB },
     os_bytes: 6 * GiB, cpubuf_bytes: 300 * MiB, uncalibrated: true, sources: ['not calibrated: bandwidth model only'],
   };
+}
+
+// A second GPU a plan may use: the machine has one, and the runtime places tensors by device (llama.cpp's
+// --override-tensor; vLLM runs one card). Without a machine set, the calibration's own machine is assumed.
+function gpu2Of(cal, machine = MACHINE) {
+  return cal.runtime === 'llama.cpp' && cal.gpu2 && (!machine || (machine.nodes && machine.nodes.vram1)) ? cal.gpu2 : null;
+}
+export function hasGpu2(model, machine = MACHINE) { return !!gpu2Of(calFor(model), machine); }
+// What may go there: expert (or MLP) layers and a vision encoder kept in its own file. Attention stays with the KV
+// cache on the first GPU.
+export function canGpu2(model, p) {
+  if (p.fixed) return false;
+  if (p.kind === 'vision') return !!(model.vision && model.vision.separate_file);
+  return p.kind === 'exp' || p.kind === 'ffn';
+}
+// Where a plan puts a part on the machine in use: 'vram1' means the second GPU, and falls back to the first on a
+// machine without one (a plan made on another machine).
+const placeOf = (plan, id, g2) => { const w = plan.place[id]; return w === 'vram1' && !g2 ? 'vram' : w; };
+// The names llama.cpp gives the two cards (llama-server --list-devices prints them): a machine may state them
+// (`gpus[].device`), else they follow the vendor in the card's name.
+function deviceNames(machine) {
+  const gs = (machine && machine.desc && machine.desc.gpus) || [];
+  return [0, 1].map((k) => {
+    const g = gs[k] || gs[0] || {};
+    if (g.device) return g.device;
+    const t = g.label || '';
+    return `${/radeon|\brx\b|\bamd\b/i.test(t) ? 'ROCm' : /geforce|\brtx\b|\bgtx\b|nvidia|quadro/i.test(t) ? 'CUDA' : /\barc\b|intel/i.test(t) ? 'SYCL' : 'GPU'}${k}`;
+  });
 }
 
 // The calibration for the machine in use: as measured on its own machine, else derived from it.
@@ -109,6 +156,12 @@ function deriveCal(cal, model, machine) {
   out.gpu_bw = cal.gpu_bw * r.gpu;
   out.ram_bw = cal.ram_bw * r.ram;
   if (cal.pcie_bw) out.pcie_bw = cal.pcie_bw * r.bus;
+  // a second GPU there: reads scale with its own memory bandwidth, the round trip between the cards is kept
+  if (cal.gpu2 && F.gddr2_gbps && REF.gddr2_gbps) {
+    const r2 = F.gddr2_gbps / REF.gddr2_gbps;
+    out.gpu2 = { ...cal.gpu2, bw: cal.gpu2.bw * r2, batch_bw: cal.gpu2.batch_bw * r2 };
+    out.derived.gpu2 = r2;
+  }
   // weights the GPU reads every token whatever the split: attention (norms, router) and the output head
   const parts = partsOf(model);
   const always = parts.filter((p) => p.kind === 'attn' || p.kind === 'head').reduce((a, p) => a + p.bytes * Math.max(1, p.passes), 0);
@@ -170,8 +223,9 @@ export function defaultPlan(model, P) {
     if (P && P.scn.model === model.id) {
       const suffix = p.id === 'vision' ? null : p.id;
       if (suffix && P.regions.has('v:' + suffix)) where = 'vram';
+      else if (suffix && P.regions.has('v1:' + suffix)) where = 'vram1';
       else if (suffix && P.regions.has('pc:' + suffix)) where = 'ram';
-      if (p.id === 'vision') where = P.regions.has('mmproj') ? 'ram' : 'vram';
+      if (p.id === 'vision') where = P.regions.has('v1:vision') ? 'vram1' : P.regions.has('v:vision') ? 'vram' : P.regions.has('pc:vision') || P.regions.has('mmproj') ? 'ram' : 'vram';
       if (p.fixed) where = p.fixed;
     }
     place[p.id] = where;
@@ -201,9 +255,18 @@ export function budget(model, plan, machine) {
   // not by --override-tensor, and vLLM's --cpu-offload-gb moves weights only.
   const kvV = kvBytes(model, plan.ctx, plan.kv);
   const add = (list, label, kind, bytes) => { if (bytes > 0) list.push({ label, kind, bytes }); };
-  const sum = (where, kind) => parts.filter((p) => plan.place[p.id] === where && p.kind === kind).reduce((a, p) => a + p.bytes, 0);
-  const vram = [], ram = [];
+  const g2 = gpu2Of(cal, machine);
+  const sum = (where, kind) => parts.filter((p) => placeOf(plan, p.id, g2) === where && p.kind === kind).reduce((a, p) => a + p.bytes, 0);
+  const vram = [], ram = [], vram1 = [];
   const vLLM = cal.runtime === 'vLLM';
+  // the second GPU holds what is placed on it, plus its own runtime and compute buffers once anything is
+  if (g2) {
+    add(vram1, 'Experts', 'weights.experts', sum('vram1', 'exp'));
+    add(vram1, 'MLP', 'weights.ffn', sum('vram1', 'ffn'));
+    const vis = sum('vram1', 'vision');
+    add(vram1, 'Vision encoder and its buffers', 'vision', vis ? vis + g2.vision_bytes : 0);
+    if (vram1.length) add(vram1, 'Compute buffers + runtime', 'compute', g2.cbuf_bytes);
+  }
   add(vram, 'Experts', 'weights.experts', sum('vram', 'exp'));
   add(vram, 'MLP', 'weights.ffn', sum('vram', 'ffn'));
   add(vram, 'Attention', 'weights.attn', sum('vram', 'attn'));
@@ -221,10 +284,13 @@ export function budget(model, plan, machine) {
   const vCap = vLLM ? vramCap * cal.util : vramCap;
   const vUsed = vram.reduce((a, x) => a + x.bytes, 0);
   const rUsed = ram.reduce((a, x) => a + x.bytes, 0);
+  const v1Cap = g2 ? machine.nodes.vram1.visible_bytes : 0, v1Used = vram1.reduce((a, x) => a + x.bytes, 0);
   return {
     vram: { cap: vCap, items: vram, used: vUsed, free: vCap - vUsed, label: vLLM ? `VRAM (vLLM uses ${Math.round(cal.util * 100)} %)` : 'VRAM' },
+    // null on a machine with one GPU (or a runtime that uses one)
+    vram1: g2 ? { cap: v1Cap, items: vram1, used: v1Used, free: v1Cap - v1Used, label: 'VRAM 2' } : null,
     ram: { cap: ramCap, items: ram, used: rUsed, free: ramCap - rUsed, label: 'RAM' },
-    fits: vUsed <= vCap && rUsed <= ramCap, kv: { vram: kvV },
+    fits: vUsed <= vCap && rUsed <= ramCap && v1Used <= v1Cap, kv: { vram: kvV },
   };
 }
 
@@ -250,22 +316,25 @@ export function prefillSeconds(model, plan, prompt, depth0 = 0) {
   const cal = calFor(model);
   const F = cal.prefill;
   if (!F) return null;
-  const { aC, stream } = prefillParts(model, plan, cal);
+  const { aC, stream, far, g2 } = prefillParts(model, plan, cal);
   const kvScale = (KV_BPV[plan.kv] || 1) / (KV_BPV[cal.ctx_kv] || 1);
   let ms = 0;
   for (let s = depth0; s < depth0 + prompt; s += F.ubatch) {
     const n = Math.min(F.ubatch, depth0 + prompt - s);
-    ms += n * aC + (stream / F.stream_bw) * 1000 + (F.b_ms * kvScale * n * (2 * s + n - 1)) / 2;
+    ms += n * aC + (stream / F.stream_bw) * 1000 + (far ? (far / g2.batch_bw) * 1000 : 0) + (F.b_ms * kvScale * n * (2 * s + n - 1)) / 2;
   }
   return ms / 1000;
 }
 function prefillParts(model, plan, cal) {
   const F = cal.prefill;
   const parts = partsOf(model);
+  const g2 = gpu2Of(cal);
   const ref = parts.filter((p) => p.kind === 'exp' && cal.load.ref_cpu_experts.includes(p.layer)).reduce((a, p) => a + p.bytes * p.passes, 0);
   // op offload copies every RAM-held weight a batch uses, once per pass that uses it
-  const stream = parts.filter((p) => ['attn', 'exp', 'ffn'].includes(p.kind) && !p.fixed && plan.place[p.id] === 'ram').reduce((a, p) => a + p.bytes * p.passes, 0);
-  return { aC: F.a_ms - ((ref / F.stream_bw) * 1000) / F.ubatch, stream };
+  const stream = parts.filter((p) => ['attn', 'exp', 'ffn'].includes(p.kind) && !p.fixed && placeOf(plan, p.id, g2) === 'ram').reduce((a, p) => a + p.bytes * p.passes, 0);
+  // a batch pass on the second GPU reads the layer's experts from its slower memory and computes them there
+  const far = parts.filter((p) => ['exp', 'ffn'].includes(p.kind) && placeOf(plan, p.id, g2) === 'vram1').reduce((a, p) => a + p.bytes * p.passes, 0);
+  return { aC: F.a_ms - ((ref / F.stream_bw) * 1000) / F.ubatch, stream, far, g2 };
 }
 
 // Decode time per token (ms) at short context and with the context filled.
@@ -275,12 +344,16 @@ export function estimate(model, plan) {
   const notes = [];
   let ms;
   if (cal.runtime === 'llama.cpp') {
+    const g2 = gpu2Of(cal);
     ms = cal.base_ms != null ? cal.base_ms : 15;
     for (const p of parts) {
-      const onRam = plan.place[p.id] === 'ram';
+      const at = placeOf(plan, p.id, g2), onRam = at === 'ram';
       if (p.kind === 'exp' || p.kind === 'ffn') {
         const b = p.perToken || p.bytes;
-        ms += p.passes * (onRam ? cal.cpu_pass_ms + (b / cal.ram_bw) * 1000 : (b / cal.gpu_bw) * 1000);
+        // on the CPU: dispatch, two hops and RAM reads; on the second GPU: the round trip between the cards and
+        // its own (slower) memory; on the first GPU: its memory alone
+        ms += p.passes * (onRam ? cal.cpu_pass_ms + (b / cal.ram_bw) * 1000 : at === 'vram1' ? g2.pass_ms + (b / g2.bw) * 1000 : (b / cal.gpu_bw) * 1000);
+        if (at === 'vram1' && !notes.includes('gpu2')) notes.push('gpu2');
       } else if ((p.kind === 'attn' || p.kind === 'head') && onRam && !p.fixed) {
         // attention: Q/K/V and output projections on the CPU, attention over the KV cache stays on the GPU = 2 CPU trips
         const trips = p.kind === 'attn' ? 2 : 1;
@@ -309,9 +382,20 @@ export function estimate(model, plan) {
 export function flags(model, plan) {
   const cal = calFor(model);
   const parts = partsOf(model);
-  const onRam = (kind) => parts.filter((p) => p.kind === kind && plan.place[p.id] === 'ram' && !p.fixed).map((p) => p.layer).sort((a, b) => a - b);
+  const g2 = gpu2Of(cal);
+  const layersAt = (kind, where) => parts.filter((p) => p.kind === kind && placeOf(plan, p.id, g2) === where && !p.fixed).map((p) => p.layer).sort((a, b) => a - b);
+  const onRam = (kind) => layersAt(kind, 'ram');
   if (cal.runtime === 'llama.cpp') {
     const out = ['--ctx-size', String(plan.ctx), '--cache-type-k', plan.kv, '--cache-type-v', plan.kv, '--n-gpu-layers', 'all'];
+    // parts on the second GPU: both cards named, every layer (and its KV cache) kept on the first one, then the
+    // chosen tensors sent to the second
+    const [dev0, dev1] = deviceNames(MACHINE);
+    const far = g2 && parts.some((p) => placeOf(plan, p.id, g2) === 'vram1');
+    if (far) out.push('--device', `${dev0},${dev1}`, '--tensor-split', '1,0');
+    const exp2 = layersAt('exp', 'vram1');
+    if (exp2.length) out.push('--override-tensor', `'blk\\.(${exp2.join('|')})\\.ffn_(gate_up|down)_exps=${dev1}'`);
+    const ffn2 = layersAt('ffn', 'vram1');
+    if (ffn2.length) out.push('--override-tensor', `'blk\\.(${ffn2.join('|')})\\.ffn_(gate|up|down)\\.weight=${dev1}'`);
     const exp = onRam('exp');
     if (exp.length) out.push('--override-tensor', `'blk\\.(${exp.join('|')})\\.ffn_(gate_up|down)_exps=CPU'`);
     const ffn = onRam('ffn');
@@ -319,7 +403,11 @@ export function flags(model, plan) {
     const attn = onRam('attn');
     if (attn.length) out.push('--override-tensor', `'blk\\.(${attn.join('|')})\\.attn_.*=CPU'`);
     if (plan.place.head === 'ram') out.push('--override-tensor', `'output\\.weight=CPU'`);
-    if (model.vision && model.vision.separate_file && plan.place.vision === 'ram') out.push('--no-mmproj-offload');
+    if (model.vision && model.vision.separate_file) {
+      const v = placeOf(plan, 'vision', g2);
+      if (v === 'ram') out.push('--no-mmproj-offload');
+      else if (v === 'vram1') out.push('--mmproj-device', dev1);
+    }
     return out;
   }
   const off = parts.filter((p) => plan.place[p.id] === 'ram').reduce((a, p) => a + p.bytes, 0);
@@ -347,6 +435,8 @@ export function autoFit(model, plan, machine, marginBytes = 256 * MiB) {
   const order = [...parts].sort((a, b) => cost(a) / a.bytes - cost(b) / b.bytes || a.layer - b.layer);
   const free = () => budget(model, next, machine).vram.free;
   if (free() >= marginBytes) return next;
+  const g2 = gpu2Of(cal, machine);
+  if (g2) return autoFit2(model, next, machine, marginBytes, parts, cost, g2, cal);
   const need = Math.ceil((marginBytes - free()) / MiB);
   const w = order.map((p) => Math.floor(p.bytes / MiB));
   const c = order.map(cost);
@@ -368,6 +458,59 @@ export function autoFit(model, plan, machine, marginBytes = 256 * MiB) {
   for (const p of order) {
     if (free() >= marginBytes) break;
     next.place[p.id] = 'ram';
+  }
+  return next;
+}
+
+// Auto-fit on a machine with a second GPU: an expert (or MLP) layer stays on the first GPU, goes to the second (a
+// round trip between the cards per pass, and slower memory) or to RAM (the CPU runs it). An exact search in 16 MiB
+// steps over the bytes freed on the first GPU and the bytes taken on the second: the least added time per token
+// that leaves the margin free on both cards. Sizes are rounded against the plan (freed bytes down, bytes taken up).
+function autoFit2(model, next, machine, marginBytes, parts, costRam, g2, cal) {
+  const U = 16 * MiB;
+  const costG2 = (p) => { const b = p.perToken || p.bytes; return p.passes * (g2.pass_ms + (b / g2.bw) * 1000 - (b / cal.gpu_bw) * 1000); };
+  const order = [...parts].sort((a, b) => costG2(a) / a.bytes - costG2(b) / b.bytes || a.layer - b.layer);
+  const B0 = budget(model, next, machine);
+  const need = Math.max(0, Math.ceil((marginBytes - B0.vram.free) / U));
+  // room on the second GPU: its memory less the margin, its runtime and buffers, and what the plan already put there
+  const room = Math.max(0, Math.floor((B0.vram1.cap - marginBytes - (B0.vram1.used || g2.cbuf_bytes)) / U));
+  const wf = order.map((p) => Math.floor(p.bytes / U)), wg = order.map((p) => Math.ceil(p.bytes / U));
+  const cr = order.map(costRam), cg = order.map(costG2);
+  const R = room + 1;
+  // dp[f * R + g]: the least cost of freeing at least f units with at most g units taken on the second GPU
+  const dp = new Float64Array((need + 1) * R).fill(Infinity);
+  for (let g = 0; g < R; g++) dp[g] = 0;
+  const take = order.map(() => new Uint8Array((need + 1) * R));
+  order.forEach((_, i) => {
+    for (let f = need; f > 0; f--) {
+      const src = Math.max(0, f - wf[i]) * R;
+      for (let g = room; g >= 0; g--) {
+        const at = f * R + g;
+        const ram = dp[src + g] + cr[i];
+        if (ram < dp[at] - 1e-9) { dp[at] = ram; take[i][at] = 1; }
+        if (g >= wg[i]) {
+          const far = dp[src + g - wg[i]] + cg[i];
+          if (far < dp[at] - 1e-9) { dp[at] = far; take[i][at] = 2; }
+        }
+      }
+    }
+  });
+  if (Number.isFinite(dp[need * R + room])) {
+    for (let i = order.length - 1, f = need, g = room; i >= 0 && f > 0; i--) {
+      const t = take[i][f * R + g];
+      if (!t) continue;
+      next.place[order[i].id] = t === 2 ? 'vram1' : 'ram';
+      f = Math.max(0, f - wf[i]);
+      if (t === 2) g -= wg[i];
+    }
+  }
+  // when even that is not enough (or nothing fits the search): cheapest per byte first, to the second GPU while
+  // it keeps its margin, else to RAM
+  for (const p of order) {
+    if (budget(model, next, machine).vram.free >= marginBytes) break;
+    if (next.place[p.id] !== 'vram') continue;
+    next.place[p.id] = 'vram1';
+    if (budget(model, next, machine).vram1.free < marginBytes) next.place[p.id] = 'ram';
   }
   return next;
 }
@@ -406,9 +549,12 @@ function scenarioContext(model, plan, machine) {
   const loop = model.loop;
   let seed = 7;
   const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const g2 = gpu2Of(cal, machine);
+  const link2 = g2 && machine.links ? machine.links.find((l) => l.id === 'pcie-gpu1') : null;
   return {
     model, plan, machine, cal, parts, byId, llama: cal.runtime === 'llama.cpp', hidden: model.dims.hidden * 4,
-    where: (pid) => (byId[pid] && byId[pid].fixed) || plan.place[pid] || 'vram',
+    g2, bus2: (link2 ? link2.gbps : REF.pcie2_gbps) * 0.8e9, // the second card's host link, at the 80 % used for copies
+    where: (pid) => (byId[pid] && byId[pid].fixed) || placeOf(plan, pid, g2) || 'vram',
     kvTok: (l) => 2 * l.kv_heads * l.head_dim * bpv, // one token's key and value in one pass
     kvSeen: (l, depth) => (l.attn === 'full' ? depth : Math.min(depth, win)),
     kvId: (l) => (l.attn === 'full' ? 'kv:full' : 'kv:swa'),
@@ -464,11 +610,17 @@ function addRegions(B, X, { lifecycle = false, start = 'disk', depth = 0 } = {})
   }
   for (const p of order) {
     if (where(p.id) === 'vram') B.region({ id: 'v:' + p.id, on: 'vram', bytes: p.bytes, kind: KIND[p.kind], label: p.label, layer: p.layer, pre: !lifecycle });
+    else if (where(p.id) === 'vram1') B.region({ id: 'v1:' + p.id, on: 'vram1', bytes: p.bytes, kind: KIND[p.kind], label: p.label, layer: p.layer, pre: !lifecycle });
   }
   const v = X.byId.vision;
   if (v) {
     if (where('vision') === 'vram') B.region({ id: 'v:vision', on: 'vram', bytes: v.bytes, kind: 'vision', label: v.label, pre: !lifecycle });
+    else if (where('vision') === 'vram1') B.region({ id: 'v1:vision', on: 'vram1', bytes: v.bytes, kind: 'vision', label: v.label, pre: !lifecycle });
     else B.region({ id: 'pc:vision', on: 'ram', bytes: v.bytes, kind: 'vision', label: `${v.label}, on the CPU`, pre: !lifecycle });
+  }
+  // the second GPU's own runtime and compute buffers, once anything lives there
+  if (X.g2 && parts.some((p) => where(p.id) === 'vram1')) {
+    B.region({ id: 'cbuf1', on: 'vram1', bytes: X.g2.cbuf_bytes + (where('vision') === 'vram1' ? X.g2.vision_bytes : 0), kind: 'compute', label: 'Compute buffers and runtime (second GPU)', pre: !lifecycle });
   }
   // The KV cache is reserved at load (it counts as used VRAM) and fills as tokens are written.
   const kv = budget(model, plan, machine).kv.vram;
@@ -501,17 +653,24 @@ function emitLoad(B, X, { start }) {
     B.mark('Model file in page cache');
   }
   const up = uploadBw(model, cal);
+  // the same pace to a second GPU, unless its narrower link caps it
+  const up2 = Math.min(up, X.bus2);
   for (const p of order) {
     if (where(p.id) === 'vram') B.ev(p.bytes / up, 'xfer', { src: 'ram', dst: 'vram', bytes: p.bytes, fill: 'v:' + p.id, reads: [['pc:' + p.id, p.bytes]], label: `Upload ${lower(p.label)} to VRAM` });
+    else if (where(p.id) === 'vram1') B.ev(p.bytes / up2, 'xfer', { src: 'ram', dst: 'vram1', bytes: p.bytes, fill: 'v1:' + p.id, reads: [['pc:' + p.id, p.bytes]], label: `Upload ${lower(p.label)} to the second GPU` });
   }
   if (B.has('kv:full')) B.ev(L.alloc_s.kv_full, 'alloc', { reserve: 'kv:full', label: 'Reserve the KV cache: full-attention passes' });
   if (B.has('kv:swa')) B.ev(L.alloc_s.kv_swa, 'alloc', { reserve: 'kv:swa', label: 'Reserve the KV cache: sliding-window passes' });
-  B.ev(L.alloc_s.cbuf, 'alloc', { fill: 'cbuf', label: 'Reserve compute buffers and build the graph' });
+  // with a second GPU in use, the buffer estimate is shared between the cards (the total is the same)
+  const c2 = B.has('cbuf1') ? Math.min(0.04, L.alloc_s.cbuf / 2) : 0;
+  B.ev(L.alloc_s.cbuf - c2, 'alloc', { fill: 'cbuf', label: 'Reserve compute buffers and build the graph' });
+  if (c2) B.ev(c2, 'alloc', { fill: 'cbuf1', label: 'Reserve compute buffers on the second GPU' });
   const v = X.byId.vision;
   if (v) {
-    const onGpu = where('vision') === 'vram';
+    const at = where('vision'), onGpu = at === 'vram' || at === 'vram1';
     if (cold) B.ev(v.bytes / L.disk_bw, 'xfer', { src: disk, dst: 'ram', bytes: v.bytes, ...(onGpu ? {} : { fill: 'pc:vision' }), label: 'Read the vision projector file' });
-    if (onGpu) B.ev(v.bytes / up, 'xfer', { src: 'ram', dst: 'vram', bytes: v.bytes, fill: 'v:vision', label: 'Upload the vision projector to VRAM' });
+    if (at === 'vram') B.ev(v.bytes / up, 'xfer', { src: 'ram', dst: 'vram', bytes: v.bytes, fill: 'v:vision', label: 'Upload the vision projector to VRAM' });
+    else if (at === 'vram1') B.ev(v.bytes / up2, 'xfer', { src: 'ram', dst: 'vram1', bytes: v.bytes, fill: 'v1:vision', label: 'Upload the vision projector to the second GPU' });
     else if (!cold) B.ev(L.alloc_s.vision, 'alloc', { fill: 'pc:vision', label: 'Load the vision projector on the CPU' });
   }
   B.ev(L.alloc_s.cpubuf, 'alloc', { fill: 'cpubuf', label: 'CPU buffers' });
@@ -547,6 +706,7 @@ function emitToken(B, X, { depth, targetMs, prefix = '' }) {
     const f = byId[`L${i}.exp`] || byId[`L${i}.ffn`];
     const b = f.perToken || f.bytes;
     if (where(f.id) === 'ram') raw += llama ? cal.cpu_pass_ms / 1000 + b / cal.ram_bw : b / cal.pcie_bw + b / cal.gpu_bw;
+    else if (where(f.id) === 'vram1') raw += X.g2.pass_ms / 1000 + b / X.g2.bw;
     else raw += b / cal.gpu_bw;
   }
   const head = byId.head || byId.embed;
@@ -587,6 +747,13 @@ function emitToken(B, X, { depth, targetMs, prefix = '' }) {
     } else if (where(f.id) === 'ram') {
       B.ev(b / cal.pcie_bw, 'xfer', { src: 'ram', dst: 'vram', bytes: b, reads: [['pc:' + f.id, b]], step: 'offload', label: `Stream offloaded weights to the GPU · ${tag}` });
       B.ev(b / cal.gpu_bw, 'compute', { on: 'gpu', kind: k, layer: i, passn: pn, util: 0.7, label: `${what} · ${tag}`, ...extra });
+    } else if (where(f.id) === 'vram1') {
+      // the layer's experts live on the second GPU: the state goes there and back (through host memory), and that
+      // card reads the chosen experts from its own VRAM. The round trip's cost is split between the two hops
+      const hop = X.g2.pass_ms / 2000;
+      B.ev(hop, 'xfer', { src: 'gpu', dst: 'gpu1', bytes: X.hidden, step: 'hop2', label: `Hidden state to the second GPU · ${tag}` });
+      B.ev(b / X.g2.bw, 'compute', { on: 'gpu1', kind: k, layer: i, passn: pn, util: 0.6, reads: [['v1:' + f.id, b]], label: `${what} on the second GPU · ${tag}`, ...extra });
+      B.ev(hop, 'xfer', { src: 'gpu1', dst: 'gpu', bytes: X.hidden, step: 'hop2', label: `Result back to the first GPU · ${tag}` });
     } else {
       B.ev(b / cal.gpu_bw, 'compute', { on: 'gpu', kind: k, layer: i, passn: pn, util: f.kind === 'exp' ? 0.6 : 0.75, reads: [['v:' + f.id, b]], label: `${what} · ${tag}`, ...extra });
     }
@@ -636,7 +803,20 @@ function emitPrefill(B, X, { prompt, depth0 = 0 }) {
         B.ev(f.bytes / F.stream_bw, 'xfer', { src: 'ram', dst: 'vram', bytes: f.bytes, n, step: 'offload', reads: [['pc:' + f.id, f.bytes]], label: `Copy layer ${i} ${f.kind === 'exp' ? 'experts' : 'MLP'} to the GPU (op offload) · ${tag}` });
         fSrc = 'cbuf';
       }
-      B.ev((perPass * (1 - F.attn_share)) / 1000, 'compute', {
+      const fWork = (perPass * (1 - F.attn_share)) / 1000;
+      if (where(f.id) === 'vram1') {
+        // the batch's states go to the second GPU, which reads the whole layer from its own memory and computes
+        // the batch there; the pass costs what it would on the first GPU plus its bytes at the fitted batch rate
+        const hop = HOP + (n * X.hidden) / X.bus2, work = fWork + f.bytes / X.g2.batch_bw;
+        B.ev(hop, 'xfer', { src: 'gpu', dst: 'gpu1', bytes: n * X.hidden, n, step: 'hop2', label: `${n} token states to the second GPU · ${tag}` });
+        B.ev(Math.max(1e-5, work - 2 * hop), 'compute', {
+          on: 'gpu1', kind: f.kind === 'exp' ? 'moe' : 'ffn', layer: i, passn: pn, n, util: 0.95, reads: [['v1:' + f.id, f.bytes]],
+          label: f.kind === 'exp' ? `Experts for ${n} tokens on the second GPU (nearly all ${model.experts.count} in use) · ${tag}` : `MLP for ${n} tokens on the second GPU · ${tag}`,
+        });
+        B.ev(hop, 'xfer', { src: 'gpu1', dst: 'gpu', bytes: n * X.hidden, n, step: 'hop2', label: `Results back to the first GPU · ${tag}` });
+        return;
+      }
+      B.ev(fWork, 'compute', {
         on: 'gpu', kind: f.kind === 'exp' ? 'moe' : 'ffn', layer: i, passn: pn, n, util: 0.95, reads: [[fSrc, f.bytes]],
         label: f.kind === 'exp' ? `Experts for ${n} tokens (nearly all ${model.experts.count} in use) · ${tag}` : `MLP for ${n} tokens · ${tag}`,
       });
@@ -663,7 +843,7 @@ export function planScenario(model, plan, machine, { id, title, summary, depth =
   return {
     schema: 'tensor-transit/scenario/1', id: id || `plan-${model.id}`, model: model.id, machine: machine.id,
     title: title || `${model.name} · planned split`,
-    summary: summary || `A modelled decode token for this split: ${est.short_tps.toFixed(1)} tok/s at short context, ${est.deep_tps.toFixed(1)} tok/s with ${plan.ctx.toLocaleString('en')} tokens of context. VRAM ${B2.fits ? 'fits' : 'does not fit'} (${(B2.vram.used / GiB).toFixed(2)} of ${(B2.vram.cap / GiB).toFixed(2)} GiB).`,
+    summary: summary || `A modelled decode token for this split: ${est.short_tps.toFixed(1)} tok/s at short context, ${est.deep_tps.toFixed(1)} tok/s with ${plan.ctx.toLocaleString('en')} tokens of context. VRAM ${B2.fits ? 'fits' : 'does not fit'} (${(B2.vram.used / GiB).toFixed(2)} of ${(B2.vram.cap / GiB).toFixed(2)} GiB${B2.vram1 && B2.vram1.used ? `, and ${(B2.vram1.used / GiB).toFixed(2)} of ${(B2.vram1.cap / GiB).toFixed(2)} GiB on the second GPU` : ''}).`,
     speed: 0.02, duration: +B.t.toFixed(7), plan, regions: B.regions, events: B.events.sort((x, y) => x.t - y.t),
     sources: scenarioSources(X.cal, false),
   };
@@ -682,14 +862,24 @@ export function planLifecycle(model, plan, machine, { id, title, summary, start 
   const B = new Builder();
   addRegions(B, X, { lifecycle: true, start });
   const gpuBytes = parts.filter((p) => p.kind !== 'vision' && where(p.id) === 'vram').reduce((a, p) => a + p.bytes, 0);
+  const farBytes = parts.filter((p) => where(p.id) === 'vram1').reduce((a, p) => a + p.bytes, 0);
   const perToken = parts.filter((p) => p.kind !== 'vision' && p.kind !== 'embed').reduce((a, p) => a + (p.perToken || p.bytes) * Math.max(1, p.passes), 0);
   const ppRate = prompt / prefillSeconds(model, plan, prompt);
+  // what goes where at load, and what the load was measured against
+  const copies = farBytes
+    ? `the ${fmtB(gpuBytes)} placed on the first GPU and the ${fmtB(farBytes)} placed on the second to their VRAM, each over its own PCIe link`
+    : `the ${fmtB(gpuBytes)} placed on the GPU to VRAM`;
+  const farLayers = parts.filter((p) => p.kind === 'exp' && where(p.id) === 'vram1').map((p) => p.layer).join(',');
+  const twoGpu = !cal.derived && (cal.measured || []).some((x) => x.gpu2 && x.gpu2.join(',') === farLayers);
+  const warmNote = cal.derived ? `Measured on ${cal.derived.from}: 3.3 s to "model loaded"; the upload pace is the runtime's, so it is kept here.`
+    : farBytes ? (twoGpu ? 'Measured with this layout: 4.5 s to "model loaded", which the upload pace measured on one GPU gives without any fitting.' : 'The upload pace is the one measured to the first GPU; a narrower link to the second GPU would cap it.')
+      : 'Measured with the experts of layers 0 and 20-23 on the CPU: 3.3 s to "model loaded".';
   B.mark(start === 'disk' ? 'Model on disk' : 'Model file in page cache');
   B.phase({
     id: 'load', label: start === 'disk' ? 'Load from disk' : 'Load from page cache', speed: start === 'disk' ? 2 : 1,
     about: start === 'disk'
-      ? `The model starts as a ${fmtB(model.file.bytes)} file on ${driveName(machine, modelDisk(model, machine))}. llama-server reads all of it into RAM (the page cache) at about ${(cal.load.disk_bw / 1e9).toFixed(1)} GB/s${cal.derived ? ' (derived)' : ''}, copies the ${fmtB(gpuBytes)} placed on the GPU to VRAM, then reserves the KV cache and compute buffers. Parts kept in RAM are used from the page cache where they are.`
-      : `The file is still in RAM from an earlier run (the page cache), so loading is the copy of the ${fmtB(gpuBytes)} placed on the GPU to VRAM, plus reservations. ${cal.derived ? `Measured on ${cal.derived.from}: 3.3 s to "model loaded"; the upload pace is the runtime's, so it is kept here.` : 'Measured with the reference split (experts of layers 0 and 20-23 on the CPU): 3.3 s to "model loaded".'}`,
+      ? `The model starts as a ${fmtB(model.file.bytes)} file on ${driveName(machine, modelDisk(model, machine))}. llama-server reads all of it into RAM (the page cache) at about ${(cal.load.disk_bw / 1e9).toFixed(1)} GB/s${cal.derived ? ' (derived)' : ''}, copies ${copies}, then reserves the KV cache and compute buffers. Parts kept in RAM are used from the page cache where they are.`
+      : `The file is still in RAM from an earlier run (the page cache), so loading is the copy of ${copies}, plus reservations. ${warmNote}`,
   }, () => emitLoad(B, X, { start }));
   B.phase({
     id: 'prompt', label: `Read the prompt · ${prompt.toLocaleString('en')} tokens`, speed: 0.2,

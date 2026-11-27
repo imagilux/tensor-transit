@@ -4,6 +4,18 @@ import { fmtBytes } from './sim.js';
 
 const num = (x) => (x == null ? '?' : Number(x).toLocaleString('en'));
 
+// The share of a scenario's load phase spent reading drives (null without a load phase), kept per scenario.
+const shares = new WeakMap();
+function diskShare(P, machine) {
+  if (shares.has(P)) return shares.get(P);
+  const load = (P.phases || []).find((p) => p.id === 'load');
+  const isDrive = (id) => { const n = machine && machine.nodes[id]; return n ? n.kind === 'nvme' || n.kind === 'disk' : /^nvme/.test(id || ''); };
+  const read = (P.events || []).filter((x) => x.op === 'xfer' && isDrive(x.src)).reduce((a, x) => a + (x.d || 0), 0);
+  const share = load && load.end > load.start && read > 0 ? read / (load.end - load.start) : null;
+  shares.set(P, share);
+  return share;
+}
+
 export function explainStep(e, P, model, machine) {
   if (!e) return null;
   if (e.why) return e.why;
@@ -41,11 +53,32 @@ export function explainStep(e, P, model, machine) {
       const where = ups === 0 ? "The drive is on the CPU's own PCIe lanes" : ups === 1 ? 'The drive sits behind the chipset' : ups === 2 ? 'The drive sits behind both chipset chips' : `The drive sits behind ${ups} chipset chips`;
       const rate = e.d > 0 && e.bytes ? (e.bytes / e.d / 1e9).toFixed(1) : '?';
       const how = drive && drive.read_gbps ? drive.read_conf || 'as given' : 'an estimate: half its link';
-      return `Reading the model from ${name} into RAM, where it stays as page cache. llama-server maps the file with MAP_POPULATE, so all ${file} are read before anything goes to the GPU. ${where} and reads about ${rate} GB/s (${how}), so this is most of a cold start; the page cache is why the next start is fast.`;
+      // how much of the load the drive reads take: most of it on a slow drive, a part of it on a fast one
+      const share = diskShare(P, machine);
+      const weight = share == null ? '' : share >= 0.5 ? ', so this is most of a cold start' : `, so the read is about ${Math.round(share * 20) * 5} % of this cold start and copying to the GPU most of the rest`;
+      return `Reading the model from ${name} into RAM, where it stays as page cache. llama-server maps the file with MAP_POPULATE, so all ${file} are read before anything goes to the GPU. ${where} and reads about ${rate} GB/s (${how})${weight}; the page cache is why the next start is fast.`;
+    }
+    const otherGpu = (id) => /^gpu\d+$/.test(id || '');
+    if (otherGpu(e.dst) || otherGpu(e.src)) {
+      const out = otherGpu(e.dst);
+      if (batch) {
+        return out
+          ? `The states of the batch's ${num(e.n)} tokens (${bytes}) go to the second GPU, which holds this layer's weights. The two cards do not exchange data directly: the copy goes through host memory, over each card's own PCIe link.`
+          : `The second GPU's results for the ${num(e.n)} tokens (${bytes}) come back to the first GPU, which runs the next layers.`;
+      }
+      return out
+        ? `The token's current state (a vector of ${num(d.hidden)} numbers, ${bytes}) goes to the second GPU, which holds this layer's weights. The two cards do not exchange data directly: the copy goes through host memory, and each side waits for the other. This round trip is the price of keeping these weights off the first GPU's memory, and it costs less than running the pass on the CPU.`
+        : `The result (${bytes}) comes back to the first GPU, which holds the KV cache and every other layer. Again the copy is tiny; the cost is the wait on both sides.`;
+    }
+    if (e.src === 'ram' && /^vram\d+$/.test(e.dst || '')) {
+      const r = R(e.fill);
+      if (r && r.kind === 'vision') return `Copying the vision projector (${bytes}), the part that turns images into tokens the model can read, to the second GPU, which will encode images there. That keeps it out of the first GPU's memory.`;
+      return `Copying ${r ? r.label.toLowerCase() : 'this part'} (${bytes}) from the page cache to the second GPU's VRAM, over that card's own PCIe link. It will run there, a round trip away from the first GPU for every token.`;
     }
     if (e.src === 'ram' && e.dst === 'vram') {
       if (e.fill) {
         const r = R(e.fill);
+        if (r && r.kind === 'vision') return `Copying the vision projector (${bytes}), the part that turns images into tokens the model can read, to VRAM: the GPU will encode images.`;
         return `Copying ${r ? r.label.toLowerCase() : 'this part'} (${bytes}) from the page cache to VRAM over PCIe. Only parts placed on the GPU are copied; parts kept in RAM stay in the page cache and are used there by the CPU.`;
       }
       if (e.n > 1) {
@@ -66,6 +99,7 @@ export function explainStep(e, P, model, machine) {
     if (e.reserve === 'kv:swa' || /sliding-window/.test(label)) {
       return `Reserving the KV cache for the sliding-window passes. They only look back ${num(win)} tokens, so their slots are small and are overwritten in a ring.`;
     }
+    if (e.fill === 'cbuf1') return 'Reserving the second GPU\'s own compute buffers and runtime: every card that holds part of the model needs its own, here far smaller than the first GPU\'s because only a few layers\' weights run there.';
     if (e.fill === 'cbuf') return 'Reserving compute buffers: scratch memory for the intermediate results of a whole batch (up to 512 tokens), plus the GPU runtime itself. It grows with batch size and context.';
     if (e.fill === 'pc:vision' || /vision/i.test(label)) {
       const r = R(e.fill);
@@ -93,6 +127,17 @@ export function explainStep(e, P, model, machine) {
       return full
         ? `Attention: the new token compares its query with the keys of earlier tokens in this pass's slot and blends their values into its state. It reads this layer's attention weights and ${kvRead ? fmtBytes(kvRead[1]) : 'part'} of the KV cache, then writes its own key and value so later tokens can see it.`
         : `Sliding-window attention: the new token compares itself only with the last ${num(win)} tokens, so its cache read stays small however long the context grows. Its key and value go into a ring that keeps the last ${num(win)}.`;
+    }
+    const onGpu2 = /^gpu\d+$/.test(e.on || '');
+    if (k === 'moe' && onGpu2) {
+      return batch
+        ? `Mixture of experts for ${num(e.n)} tokens on the second GPU: nearly every expert is picked by some token, so the whole layer's experts (${fmtBytes(readBytes)}) are read from that card's own memory, once for the batch. Its memory and compute are slower than the first GPU's, yet prompts were measured at the same speed as with these experts in RAM, where each batch needs a copy to the GPU first.`
+        : `Mixture of experts on the second GPU: this layer's experts live in its VRAM, which leaves the first GPU's memory to everything else. The router picked ${ex ? ex.used : 'a few'} of ${ex ? ex.count : 'many'}; the second GPU reads just those (${fmtBytes(readBytes)}) from its own, slower memory and computes them. Slower than on the first GPU, faster than the CPU reading them from RAM.`;
+    }
+    if (k === 'ffn' && onGpu2) {
+      return batch
+        ? `The MLP for ${num(e.n)} tokens on the second GPU: every weight of the layer is read from that card's memory, once for the whole batch.`
+        : `MLP on the second GPU: all ${fmtBytes(readBytes)} of the layer are read from that card's own, slower memory for every token.`;
     }
     if (k === 'moe') {
       if (batch) {

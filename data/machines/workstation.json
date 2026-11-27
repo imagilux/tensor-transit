@@ -4,7 +4,7 @@
  "name": "Workstation",
  "summary": "Ryzen 7 7700X · RX 9070 XT + RX 6600 · 64 GB DDR5",
  "board": "ASRock X670E PG Lightning",
- "note": "Read from this machine on 2026-11-25 (lspci, sysfs, lscpu, /proc/meminfo), and again on 2026-11-26 after a second GPU was added and the models drive moved, unless a value says otherwise. 'measured' = taken on this machine, 'spec' = vendor or reference figure, 'assumed' = not confirmed.",
+ "note": "Read from this machine on 2026-11-25 (lspci, sysfs, lscpu, /proc/meminfo), again on 2026-11-26 after a second GPU was added and a drive moved, and on 2026-11-27 after an NVMe drive was added on the CPU's own M.2 slot and took over the model files, unless a value says otherwise. 'measured' = taken on this machine, 'spec' = vendor or reference figure, 'assumed' = not confirmed.",
  "cpu": {
   "label": "Ryzen 7 7700X",
   "specs": [
@@ -30,7 +30,7 @@
    ],
    [
     "PCIe lanes",
-    "28: x16 RX 9070 XT, x4 RX 6600 (second slot, at PCIe 4.0), x4 M.2 (empty), x4 chipset",
+    "28: x16 RX 9070 XT, x4 RX 6600 (second slot, at PCIe 4.0), x4 M.2 (the models drive, at PCIe 5.0), x4 chipset",
     "measured"
    ],
    [
@@ -154,6 +154,11 @@
      "Host link",
      "PCIe 5.0 x16 through the card's own PCIe switch, 16 GB Resizable BAR",
      "measured"
+    ],
+    [
+     "Runs",
+     "everything of Inkling but what the second GPU holds (attention, the other 19 layers' experts, the output head and the KV cache), or all of Gemma",
+     "measured"
     ]
    ],
    "die": {
@@ -250,6 +255,11 @@
      "Host link",
      "PCIe 4.0 x4 from the CPU (7.9 GB/s) through the card's own PCIe switch: the second slot is wired for four lanes, the card could use eight",
      "measured"
+    ],
+    [
+     "Runs",
+     "since 2026-11-26, Inkling's experts of layers 0 and 20-23 and its vision encoder: 34.1 tok/s at short context, against 29.9 with those experts on the CPU. The Inkling scenarios play this layout",
+     "measured"
     ]
    ],
    "die": {
@@ -342,7 +352,7 @@
     ],
     [
      "Also here",
-     "USB 3.2, SATA (the 1 TB hard disk), and the models drive's M.2 slot",
+     "USB 3.2, SATA (the 1 TB hard disk), and the system drive's M.2 slot",
      "measured"
     ]
    ],
@@ -395,7 +405,6 @@
    "short": "Force MP500",
    "bytes": 480000000000,
    "on": "cs1",
-   "models": true,
    "read_gbps": 2.0,
    "specs": [
     [
@@ -410,12 +419,12 @@
     ],
     [
      "Holds",
-     "the system and the model files",
+     "the system (the model files moved to the 9100 PRO on 2026-11-27)",
      "measured"
     ],
     [
      "Cold read",
-     "2.0 GB/s sequential (1.98 GB in 0.98 s), measured before the move, behind both chipset chips",
+     "2.0 GB/s sequential: 2.05 GB/s over a 16.4 GiB model file with four reads in flight and 1.17 GB/s with one (2026-11-27), 1.98 GB in 0.98 s before the drive moved from behind both chipset chips",
      "measured"
     ]
    ],
@@ -447,7 +456,7 @@
     ],
     [
      "Holds",
-     "container images and model caches",
+     "nothing since 2026-11-27: the container images and model caches it held moved to the 9100 PRO",
      "measured"
     ]
    ],
@@ -457,6 +466,55 @@
     "conf": "measured",
     "gen": 3,
     "lanes": 2
+   }
+  },
+  {
+   "id": "nvme2",
+   "label": "9100 PRO · 1 TB",
+   "short": "9100 PRO",
+   "bytes": 1000204886016,
+   "on": "cpu",
+   "models": true,
+   "read_gbps": 8.5,
+   "read_conf": "measured",
+   "specs": [
+    [
+     "Drive",
+     "Samsung SSD 9100 PRO 1 TB (TLC flash), added on 2026-11-27",
+     "measured"
+    ],
+    [
+     "Link",
+     "PCIe 5.0 x4 (15.8 GB/s) on the CPU's own lanes: no chipset chip between the drive and the CPU",
+     "measured"
+    ],
+    [
+     "Holds",
+     "the model files, the container images and the model caches",
+     "measured"
+    ],
+    [
+     "Cold read",
+     "8.5 GB/s for a 16.4 GiB model file mapped the way llama-server maps it (all of it in 2.07 s), once the drive had settled the data; 14.2 GB/s right after the file was written, with four reads in flight, and 7.1 GB/s with one",
+     "measured"
+    ],
+    [
+     "Rated",
+     "14.7 GB/s sequential read",
+     "spec"
+    ],
+    [
+     "Empty drive",
+     "14.9 GB/s with four reads in flight, before anything was written: what the slot and the link carry, since an empty drive reads no flash",
+     "measured"
+    ]
+   ],
+   "link": {
+    "label": "PCIe 5.0 ×4",
+    "gbps": 15.75,
+    "conf": "measured",
+    "gen": 5,
+    "lanes": 4
    }
   },
   {
@@ -492,32 +550,5 @@
    }
   }
  ],
- "slots": [
-  {
-   "id": "m2cpu",
-   "label": "M.2 · CPU lanes",
-   "short": "M.2 (CPU)",
-   "detail": "empty · PCIe 5.0 ×4",
-   "on": "cpu",
-   "specs": [
-    [
-     "Slot",
-     "M.2 on CPU lanes, PCIe 5.0 x4 (15.8 GB/s)",
-     "measured"
-    ],
-    [
-     "State",
-     "empty",
-     "measured"
-    ]
-   ],
-   "link": {
-    "label": "PCIe 5.0 ×4 · unused",
-    "gbps": 15.8,
-    "conf": "measured",
-    "gen": 5,
-    "lanes": 4
-   }
-  }
- ]
+ "slots": []
 }

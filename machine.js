@@ -2,8 +2,8 @@
 // their memory and host link, chipsets, drives and slots, and what each hangs off) is compiled into the model
 // the map, the engine and the planner use: nodes with positions, links with drawn paths, transfer routes,
 // timeline lanes and memory maps. The layout is a template (RAM above the CPU, GPUs to the right, the chipset
-// chain under the I/O die, drives under their chipset, CPU-lane devices to the left), so a description needs no
-// coordinates. No DOM: tools run this in Node.
+// chain under the I/O die, drives under their chipset, a drive on the CPU's own lanes beside the CPU and an empty
+// slot on them lower left), so a description needs no coordinates. No DOM: tools run this in Node.
 
 const PCIE_LANE_GBPS = { 1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.563 };
 const LETTERS = 'ABCDEFGH';
@@ -161,12 +161,44 @@ export function compileMachine(d) {
       const slot = x._kind === 'slot', w = slot ? 150 : 210, h = slot ? 56 : 70;
       let px, py, path, labelAt = null;
       if (on === 'cpu') {
-        // nearest device first; a further one leaves the I/O die further left and runs higher
         const lo = iodLeft + 16, hi = cpuChipset ? IOD.x - 27 : iodRight - 30;
-        const x0 = n === 1 ? IOD.x - 47 : hi - ((hi - lo) * j) / (n - 1), ey = -140 + Math.min(16, 60 / Math.max(1, n - 1)) * j;
-        px = IOD.x - 305 - 240 * j; py = -230;
-        path = [[x0, cpuBottom], [x0, ey], [px, ey], [px, py + h / 2]];
-        labelAt = [Math.trunc((x0 + px) / 2), ey + 12, 'c'];
+        const drives = list.filter((d) => d._kind !== 'slot'), slots = list.filter((d) => d._kind === 'slot');
+        if (slot) {
+          // an empty slot keeps the row to the lower left, the nearest first; a further one leaves the I/O die
+          // further left and runs higher. With drives on these lanes too, the slots' lines leave to the right of
+          // the drives' lines and stay under them
+          const i = slots.indexOf(x), m = slots.length, k = drives.length;
+          // the lines leave the die's bottom edge evenly spread: the drives' (when they leave from there too) on
+          // the left, then the slots', the nearest slot last
+          const x0 = k ? lo + ((hi - lo) * (k + m - 1 - i)) / (k + m - 1) : m === 1 ? IOD.x - 47 : hi - ((hi - lo) * i) / (m - 1);
+          const ey = k ? -160 + Math.min(12, 25 / Math.max(1, m - 1)) * i : -140 + Math.min(16, 60 / Math.max(1, m - 1)) * i;
+          px = IOD.x - 305 - 240 * i; py = -230;
+          path = [[x0, cpuBottom], [x0, ey], [px, ey], [px, py + h / 2]];
+          labelAt = [Math.trunc((x0 + px) / 2), ey + 12, 'c'];
+        } else {
+          // a drive sits beside the CPU, level with its top: clear of the lower left corner, where the step card
+          // opens over the map
+          const i = drives.indexOf(x), k = drives.length, all = k + slots.length;
+          px = left - 60 - w / 2 - 240 * i; py = cpuTop - h / 2;
+          // its line leaves the I/O die's top edge, left of the memory channels' ports, runs over the CPU and
+          // drops into the drive: the whole path stays in the upper half of the map. The nearest drive leaves
+          // furthest left and runs lowest; a further one leaves to its right and runs higher, so no two cross
+          const ex0 = IOD.x - ((C - 1) / 2) * Math.min(60, (IOD.w - 40) / Math.max(1, C - 1)); // the first channel's port
+          const umc = Math.min(34, (IOD.w - 40) / Math.max(1, C - 1) - 4), xa = iodLeft + 14;
+          if (k <= 3 && xa + 14 * (k - 1) <= ex0 - umc / 2 - 14) {
+            const x0 = xa + 14 * i, ey = cpuTop + 16 + Math.min(10, 24 / Math.max(1, k - 1)) * i;
+            path = [[x0, iodTop], [x0, ey], [px, ey], [px, py + h / 2]];
+            labelAt = [Math.trunc((px + left) / 2), ey + 12, 'c'];
+          } else {
+            // no room on the top edge (more memory channels, or more drives): from the bottom edge, under the
+            // CPU, and up into the drive. The nearest drive leaves furthest left and runs highest; a further one
+            // leaves to its right and runs lower
+            const top = cpuBottom - 22, step = Math.min(12, (top + 128) / Math.max(1, k - 1));
+            const x0 = all === 1 ? IOD.x - 47 : lo + ((hi - lo) * i) / (all - 1), ey = top - step * i;
+            path = [[x0, cpuBottom], [x0, ey], [px, ey], [px, py - h / 2]];
+            labelAt = [Math.trunc((x0 + px) / 2), ey - 13, 'c'];
+          }
+        }
       } else if (on === deepest) {
         // the outer paths turn higher than the inner ones
         const cs = nodes[on], spacing = n === 2 ? 480 : 240, c = (n - 1) / 2;
@@ -210,6 +242,16 @@ export function compileMachine(d) {
       'ram>vram': ['ddr', 'pcie-gpu', 'gddr'], 'vram>ram': ['gddr', 'pcie-gpu', 'ddr'], 'vram>gpu': ['gddr'], 'gpu>vram': ['gddr'],
       'gpu>cpu': ['pcie-gpu', 'ddr', 'if'], 'cpu>gpu': ['if', 'ddr', 'pcie-gpu'],
     });
+    // another GPU has its own host link and memory bus. What goes from one card to the other passes the I/O die:
+    // the copy goes through host memory, the cards do not talk to each other directly
+    for (const g of gpus.slice(1)) {
+      Object.assign(routes, {
+        [`ram>${g.memId}`]: ['ddr', g.linkId, g.gddrId], [`${g.memId}>ram`]: [g.gddrId, g.linkId, 'ddr'],
+        [`${g.memId}>${g.id}`]: [g.gddrId], [`${g.id}>${g.memId}`]: [g.gddrId],
+        [`gpu>${g.id}`]: ['pcie-gpu', g.linkId], [`${g.id}>gpu`]: [g.linkId, 'pcie-gpu'],
+        [`${g.id}>cpu`]: [g.linkId, 'ddr', 'if'], [`cpu>${g.id}`]: ['if', 'ddr', g.linkId],
+      });
+    }
   }
   // ---- what the engine and the timeline need
   const storage = (d.storage || []).map((s) => s.id);
@@ -226,10 +268,17 @@ export function compileMachine(d) {
     gpus.length ? { id: 'pcie', label: links.find((l) => l.id === 'pcie-gpu').label, links: ['pcie-gpu'] } : null,
     gpus.length ? { id: 'gpu', label: 'GPU', units: ['gpu'] } : null,
     gpus.length ? { id: 'gddr', label: nodes.vram.type, links: ['gddr'] } : null,
+    // every further GPU: its host link, the card, its memory bus
+    ...gpus.slice(1).flatMap((g, k) => [
+      { id: `pcie${k + 1}`, label: links.find((l) => l.id === g.linkId).label, links: [g.linkId] },
+      { id: g.id, label: `GPU ${k + 2}`, units: [g.id] },
+      { id: `gddr${k + 1}`, label: `${nodes[g.memId].type} · ${k + 2}`, links: [g.gddrId] },
+    ]),
     { id: 'mem', label: 'Allocations', ops: ['alloc', 'free'] },
   ].filter(Boolean);
   const places = { cpu: 'ccd', ram: 'ram' };
   if (gpus.length) Object.assign(places, { gpu: 'gpu', vram: 'vram' });
+  for (const g of gpus.slice(1)) Object.assign(places, { [g.id]: g.id, [g.memId]: g.memId });
   for (const s of storage) places[s] = s;
   const aliases = Object.fromEntries(gpus.map((g) => [g.dieId, g.id]));
   const modelsDrive = ((d.storage || []).find((s) => s.models) || (d.storage || [])[0] || {}).id || null;
@@ -241,7 +290,8 @@ export function compileMachine(d) {
 
 // The figures the planner scales its calibration by: effective RAM read bandwidth (a measured channel figure as
 // is, a spec figure at 70 %), the first GPU's memory bandwidth and host link, its FP32 rate and the models drive's
-// read speed (as given, else half its narrowest link, which is what the bundled machine's drive reaches).
+// read speed (as given, else half its narrowest link, which is about what the bundled machine's drives reach:
+// 2.0 of 3.9 GB/s on a chipset slot, 8.5 of 15.8 GB/s on the CPU's own lanes).
 export function figures(m) {
   const L = Object.fromEntries(m.links.map((l) => [l.id, l]));
   const ddr = (m.ddr || []).map((id) => L[id]).filter(Boolean);
@@ -252,6 +302,8 @@ export function figures(m) {
   return {
     ram_gbps: measured ? spec : spec * 0.7, ram_conf: measured ? 'measured' : 'assumed',
     gddr_gbps: L.gddr ? L.gddr.gbps : 0, pcie_gbps: L['pcie-gpu'] ? L['pcie-gpu'].gbps : 0,
+    // a second GPU, when there is one: its memory bandwidth and host link
+    gddr2_gbps: L.gddr1 ? L.gddr1.gbps : 0, pcie2_gbps: L['pcie-gpu1'] ? L['pcie-gpu1'].gbps : 0,
     fp32_tflops: (m.nodes.die && m.nodes.die.fp32_tflops) || null,
     disk_gbps: drive && drive.read_gbps ? drive.read_gbps : hops.length ? Math.min(...hops) * 0.5 : null,
     disk_conf: drive && drive.read_gbps ? drive.read_conf || 'given' : 'assumed',

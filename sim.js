@@ -32,7 +32,13 @@ export class Sim {
     this.links = Object.fromEntries(machine.links.map((l) => [l.id, l]));
     this.memories = machine.memories;
     this.lanes = machine.lanes;
+    // which lane a processor's steps go on: the CPU, the first GPU, and every further GPU the machine has
+    this.unitLane = {};
+    for (const lane of this.lanes) for (const u of lane.units || []) this.unitLane[u] = lane.id;
   }
+  // The processor a step runs on, as this machine knows it: a scenario made for a machine with more GPUs names
+  // units this one lacks, and those steps count as the first GPU's.
+  unitOf(e) { return e.on === 'cpu' || this.unitLane[e.on] ? e.on : 'gpu'; }
 
   // Expand a route token list ("ddr" means every memory channel) into [{id, dir, share}] for src -> dst.
   // A scenario made for another machine may name places this one lacks: those transfers just have no hops.
@@ -127,7 +133,7 @@ export class Sim {
   lanesOf(e) {
     const out = new Set();
     if (e.op === 'alloc' || e.op === 'free') out.add('mem');
-    if (e.op === 'compute' || e.op === 'idle') out.add(e.on === 'cpu' ? 'cpu' : 'gpu');
+    if (e.op === 'compute' || e.op === 'idle') out.add(this.unitLane[this.unitOf(e)] || (e.on === 'cpu' ? 'cpu' : 'gpu'));
     for (const h of e.hops || []) {
       for (const lane of this.lanes) if (lane.links && lane.links.includes(h.id)) out.add(lane.id);
     }
@@ -167,9 +173,10 @@ export class Sim {
       }
       if (e.fill) reading.add(e.fill);
     }
+    // what each processor runs: cpu, gpu, and gpu1, gpu2... on a machine with more than one GPU
     const units = { gpu: null, cpu: null };
     for (const e of active) {
-      if (e.op === 'compute' || e.op === 'idle') units[e.on === 'cpu' ? 'cpu' : 'gpu'] = e;
+      if (e.op === 'compute' || e.op === 'idle') units[this.unitOf(e)] = e;
     }
     const xfers = active.filter((e) => e.op === 'xfer' || e.op === 'alloc');
     return { t, active, fill, linkRate, reading, flows, units, xfers };

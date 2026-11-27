@@ -26,7 +26,14 @@ export class Timeline {
   }
 
   // One lane per bus group and processor of the machine shown (a machine without a chipset has no chipset lane).
-  setLanes(lanes) { this.lanes = lanes; this.dirty = true; }
+  // A machine with more than the usual eight lanes (a second GPU adds three) gets a taller rail, 12 px a lane, so
+  // the bars keep their height; the canvas is resized by its observer, once, when the machine changes.
+  setLanes(lanes) {
+    this.lanes = lanes;
+    const extra = `${Math.max(0, lanes.length - 8) * 12}px`;
+    if (this.c.style.getPropertyValue('--tl-extra') !== extra) this.c.style.setProperty('--tl-extra', extra);
+    this.dirty = true;
+  }
 
   setScenario(P) {
     this.P = P;

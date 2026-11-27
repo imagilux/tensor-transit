@@ -5,19 +5,21 @@ Watch a local LLM run on real hardware: weights, KV cache and activations moving
 **Open it: https://www.imagilux.org/tensor-transit/**
 
 - **Play a scenario.** The default one starts with the model file on disk, loads it, reads a 1,024-token prompt and
-  writes the answer. Every transfer rides the real buses (NVMe, chipset, PCIe, DDR5, GDDR6) at its modelled speed, and
-  every allocation fills tiles on the RAM, VRAM and drive maps. Phases play at their own pace; the step card explains
+  writes the answer, on two GPUs. Every transfer rides the real buses (NVMe, PCIe, DDR5, GDDR6) at its modelled speed,
+  and every allocation fills tiles on the RAM, VRAM and drive maps. Phases play at their own pace; the step card explains
   what each step is for.
 - **Zoom in** on any part: CPU dies and cores, the GPU's compute units and memory chips, chipsets, drives. Click it
   again to zoom back out.
-- **Plan placement.** Move a model's layers between VRAM and RAM and see whether it fits, how fast it should decode,
-  and the `llama-server` or `vllm serve` flags for it; then simulate the plan.
+- **Plan placement.** Move a model's layers between VRAM, a second GPU's VRAM and RAM and see whether it fits, how
+  fast it should decode, and the `llama-server` or `vllm serve` flags for it; then simulate the plan.
 - **Other machines and models.** Switch machines from the top right, or import a machine description. Read a GGUF
   model's shape from its header, in the browser (nothing is uploaded).
 
-Timings come from measurements on the bundled machine (a Ryzen 7 7700X with 64 GB of DDR5, running Inkling 2 Mini
-with llama.cpp and Gemma 4 12B with vLLM on its RX 9070 XT; its second GPU, an RX 6600, is drawn but not used yet). Every figure is tagged *measured*, *spec* or *assumed*;
-on other machines, timings are derived from those measurements and marked as estimates.
+Timings come from measurements on the bundled machine: a Ryzen 7 7700X with 64 GB of DDR5, an RX 9070 XT and an
+RX 6600, loading models from an NVMe drive on the CPU's own PCIe 5.0 lanes. It runs Inkling 2 Mini with llama.cpp
+across both GPUs (five layers' experts and the vision encoder on the RX 6600, everything else on the RX 9070 XT) and
+Gemma 4 12B with vLLM on the first. Every figure is tagged *measured*, *spec* or *assumed*; on other machines,
+timings are derived from those measurements and marked as estimates.
 
 ## Run it locally
 
