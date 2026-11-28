@@ -412,8 +412,9 @@ function wireControls() {
   $('now-toggle').addEventListener('click', () => setExplain(!S.explainOpen));
   $('b-fit').addEventListener('click', () => S.timeline.fit());
   $('new-idea').addEventListener('click', () => openComposer());
-  $('toggle-side').addEventListener('click', toggleSide);
-  $('toggle-insp').addEventListener('click', toggleInsp);
+  $('toggle-side').addEventListener('click', () => toggleSide(true));
+  $('toggle-insp').addEventListener('click', () => toggleInsp(true));
+  $('close-side').addEventListener('click', () => toggleSide(true));
   restoreLayout();
   for (const mq of [MQ_NARROW, MQ_MEDIUM]) mq.addEventListener('change', syncPanelButtons);
   $('main').addEventListener('pointerdown', (ev) => { if (!ev.target.closest('#side, #toggle-side') && $('app').classList.contains('show-side')) { $('app').classList.remove('show-side'); syncPanelButtons(); } });
@@ -436,7 +437,8 @@ function wireControls() {
 
 // ---------- side panels ----------
 // Wide screens dock both panels and can collapse them; from 1280 px down the sidebar is a drawer, and from
-// 980 px down the details panel is one too. The same two buttons (and [ and ]) do the right thing at each width.
+// 980 px down the details panel is one too. An open panel carries its own close button in its outer top corner;
+// the top bar's button for a panel shows only while that panel is closed, to bring it back. [ and ] do both.
 const MQ_NARROW = matchMedia('(max-width: 980px)');
 const MQ_MEDIUM = matchMedia('(max-width: 1280px)');
 const LAYOUT_KEY = 'tensor-transit:layout';
@@ -454,15 +456,27 @@ function restoreLayout() {
   } catch { /* storage may be blocked */ }
   syncPanelButtons();
 }
-function toggleSide() {
-  const app = $('app');
+const sideOpen = () => (sideDocked() ? !$('app').classList.contains('side-collapsed') : $('app').classList.contains('show-side'));
+const inspOpen = () => (inspDocked() ? !$('app').classList.contains('insp-collapsed') : $('app').classList.contains('show-insp'));
+// The keyboard focus follows a panel when a button moved it (`byButton`) or when the focus was inside it: to the
+// panel's close button once it is open, to the top bar's button once it is closed. The button that was clicked
+// is hidden by then, and a focus left on a hidden element is lost.
+function followPanel(which, byButton, had) {
+  if (!byButton && !had) return;
+  const b = $((which === 'side' ? sideOpen() : inspOpen()) ? `close-${which}` : `toggle-${which}`);
+  if (b) b.focus({ preventScroll: true });
+}
+function toggleSide(byButton = false) {
+  const app = $('app'), had = $('side').contains(document.activeElement);
   if (sideDocked()) { app.classList.toggle('side-collapsed'); saveLayout(); } else app.classList.toggle('show-side');
   syncPanelButtons();
+  followPanel('side', byButton, had);
 }
-function toggleInsp() {
-  const app = $('app');
+function toggleInsp(byButton = false) {
+  const app = $('app'), had = $('insp').contains(document.activeElement);
   if (inspDocked()) { app.classList.toggle('insp-collapsed'); saveLayout(); } else app.classList.toggle('show-insp');
   syncPanelButtons();
+  followPanel('insp', byButton, had);
 }
 function showInsp() {
   const app = $('app');
@@ -470,16 +484,14 @@ function showInsp() {
   syncPanelButtons();
 }
 function syncPanelButtons() {
-  const app = $('app');
-  const sideOpen = sideDocked() ? !app.classList.contains('side-collapsed') : app.classList.contains('show-side');
-  const inspOpen = inspDocked() ? !app.classList.contains('insp-collapsed') : app.classList.contains('show-insp');
   const set = (b, open, what, key) => {
+    b.hidden = open; // an open panel has its own close button
     b.setAttribute('aria-expanded', open ? 'true' : 'false');
     b.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} ${what}`);
     b.title = `${open ? 'Hide' : 'Show'} ${what} (${key})`;
   };
-  set($('toggle-side'), sideOpen, 'scenarios, models and ideas', '[');
-  set($('toggle-insp'), inspOpen, 'details', ']');
+  set($('toggle-side'), sideOpen(), 'scenarios, models and ideas', '[');
+  set($('toggle-insp'), inspOpen(), 'details', ']');
 }
 
 // ---------- focus & selection ----------
@@ -715,10 +727,13 @@ function pageMenu(anchor) {
 function panelHead() {
   const caret = el('span', { class: 'caret' });
   caret.innerHTML = CARET;
+  // the page menu on the left, the panel's close button in its outer corner; the planner's verdict goes on a
+  // second line (renderInspector appends it)
   return el('div', { class: 'insp-head' }, el('button', {
     class: 'page-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': S.menuKey === 'page' ? 'true' : 'false', 'data-menu': 'page', title: 'Show details, the placement planner or the key',
     onclick: (ev) => pageMenu(ev.currentTarget),
-  }, el('span', { text: PAGES[S.page].label }), caret));
+  }, el('span', { text: PAGES[S.page].label }), caret),
+  el('button', { class: 'btn icon pane-x', id: 'close-insp', type: 'button', 'aria-controls': 'insp', 'aria-label': 'Hide details', title: 'Hide details (])', onclick: () => toggleInsp(true) }, icon('x')));
 }
 
 // ---------- inspector ----------
@@ -1144,7 +1159,10 @@ function budgetBlock(b) {
   const bar = el('div', { class: 'bar', role: 'img', 'aria-label': `${b.label}: ${fmtBytes(b.used)} of ${fmtBytes(b.cap)}` },
     ...b.items.map((x) => el('span', { title: `${x.label}: ${fmtBytes(x.bytes)}`, style: `width:${(x.bytes / scale) * 100}%;background:${tok(x.kind)}` })),
     b.used > b.cap ? el('i', { class: 'over', style: `left:${(b.cap / scale) * 100}%` }) : null);
-  return [el('div', { class: 'pl-budget-h' }, el('b', { text: b.label }), ` · ${fmtBytes(b.used)} of ${fmtBytes(b.cap)}`), bar,
+  // "15.4 of 15.9 GiB" when both amounts share a unit: the heading then fits on one line beside a card's name
+  const used = fmtBytes(b.used), cap = fmtBytes(b.cap), unit = cap.replace(/^[^ ]+ /, '');
+  const amount = used.endsWith(` ${unit}`) ? `${used.slice(0, -unit.length - 1)} of ${cap}` : `${used} of ${cap}`;
+  return [el('div', { class: 'pl-budget-h' }, el('b', { text: b.label }), ` · ${amount}`), bar,
     el('div', { class: 'legend-rows' }, ...b.items.flatMap((x) => [el('i', { style: `background:${tok(x.kind)}` }), x.label, el('span', { class: 'num', text: fmtBytes(x.bytes) })]),
       el('i', { style: b.free >= 0 ? 'background:var(--k-free)' : 'background:var(--bad)' }), b.free >= 0 ? 'Free' : 'Over by', el('span', { class: 'num', text: fmtBytes(Math.abs(b.free)) }))];
 }
@@ -1688,10 +1706,13 @@ function renderMachineBox() {
   const M = S.machine;
   const caret = el('span', { class: 'caret' });
   caret.innerHTML = CARET;
+  // the profile's name, and where it comes from: bundled with the page, or added (a file, the shared store).
+  // What the machine is made of stays in the tooltip, the menu's rows and the details page
+  const tag = (machineDesc(M.id) || {})._builtin ? 'built-in' : 'custom';
   box.replaceChildren(el('button', {
-    type: 'button', class: 'mb-btn', 'aria-haspopup': 'menu', 'aria-expanded': S.menuKey === 'machine' ? 'true' : 'false', 'data-menu': 'machine', title: `${M.name}: ${M.summary}. Switch machines or add one.`,
-    'aria-label': `Machine: ${M.name}, ${M.summary}. Switch machines or add one.`, onclick: (ev) => machineMenu(ev.currentTarget),
-  }, icon('chip'), el('b', { text: M.name }), el('span', { class: 'mb-sum wide-only', text: M.summary }), caret));
+    type: 'button', class: 'mb-btn', 'aria-haspopup': 'menu', 'aria-expanded': S.menuKey === 'machine' ? 'true' : 'false', 'data-menu': 'machine', title: `${M.name} (${tag}): ${M.summary}. Switch machines or add one.`,
+    'aria-label': `Machine: ${M.name}, ${tag}, ${M.summary}. Switch machines or add one.`, onclick: (ev) => machineMenu(ev.currentTarget),
+  }, icon('chip'), el('b', { text: M.name }), el('span', { class: 'mb-tag', text: tag }), caret));
 }
 function machineMenu(anchor) {
   const cur = S.machine.id;

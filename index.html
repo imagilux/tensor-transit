@@ -22,6 +22,7 @@
 <div id="app">
   <aside id="side" aria-label="Scenarios, models and ideas">
     <div class="brand">
+      <button class="btn icon pane-x" id="close-side" type="button" aria-controls="side" aria-label="Hide scenarios, models and ideas" title="Hide scenarios, models and ideas ([)"><svg aria-hidden="true"><use href="assets/img/icons.svg#x"/></svg></button>
       <div class="wordmark">Tensor Transit</div>
       <small id="machine-line">Ryzen 7 7700X · RX 9070 XT · 64 GB</small>
     </div>
@@ -46,11 +47,11 @@
     <div id="stage"></div>
     <div id="labels"></div>
     <div class="topbar">
-      <button class="btn icon" id="toggle-side" type="button" aria-label="Hide scenarios, models and ideas" aria-controls="side" aria-expanded="true"><svg aria-hidden="true"><use href="assets/img/icons.svg#panel-left"/></svg></button>
+      <button class="btn icon" id="toggle-side" type="button" aria-label="Show scenarios, models and ideas" aria-controls="side" aria-expanded="false" hidden><svg aria-hidden="true"><use href="assets/img/icons.svg#panel-left"/></svg></button>
       <nav class="crumbs" id="crumbs" aria-label="Zoom level"></nav>
       <div class="spacer"></div>
       <div class="crumbs machine-box" id="machine-box" role="group" aria-label="Machine"></div>
-      <button class="btn icon" id="toggle-insp" type="button" aria-label="Hide details" aria-controls="insp" aria-expanded="true"><svg aria-hidden="true"><use href="assets/img/icons.svg#panel-right"/></svg></button>
+      <button class="btn icon" id="toggle-insp" type="button" aria-label="Show details" aria-controls="insp" aria-expanded="false" hidden><svg aria-hidden="true"><use href="assets/img/icons.svg#panel-right"/></svg></button>
     </div>
     <div id="pickhint" hidden>Click parts of the map to add them to your idea</div>
     <div id="nowcard">
