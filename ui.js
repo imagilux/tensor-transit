@@ -14,13 +14,17 @@ export function el(tag, attrs = {}, ...kids) {
   return e;
 }
 
-// Which device holds each layer's FFN / experts in this scenario: the first GPU ('vram'), a second GPU ('vram1')
-// or RAM. A load scenario passes every part through the page cache, so the GPU regions are looked up first.
+// Which device holds each layer's FFN / experts in this scenario: the first GPU ('vram'), another GPU ('vram1',
+// 'vram2'...: its region is `v1:<part>`, `v2:<part>`...) or RAM. A load scenario passes every part through the page
+// cache, so the GPU regions are looked up first.
 export function placementOf(model, P) {
   const out = [];
+  // the cards after the first that hold a part, from the regions' ids
+  const far = new Map();
+  if (P) for (const [id, r] of P.regions) { const k = /^v(\d+):(.+)$/.exec(id); if (k) far.set(k[2], r.on || `vram${k[1]}`); }
   for (const l of model.layers) {
-    const part = model.kind === 'moe' ? 'exp' : 'ffn';
-    out.push(P && P.regions.has(`v:L${l.i}.${part}`) ? 'vram' : P && P.regions.has(`v1:L${l.i}.${part}`) ? 'vram1' : P && P.regions.has(`pc:L${l.i}.${part}`) ? 'ram' : 'vram');
+    const part = `L${l.i}.${model.kind === 'moe' ? 'exp' : 'ffn'}`;
+    out.push(P && P.regions.has(`v:${part}`) ? 'vram' : far.has(part) ? far.get(part) : P && P.regions.has(`pc:${part}`) ? 'ram' : 'vram');
   }
   return out;
 }
@@ -42,7 +46,7 @@ export function drawModel(canvas, model, place, active) {
   g.font = `9.5px ${font}`; g.textBaseline = 'middle';
   const ink3 = css('--ink-3'), attnC = css('--k-attn'), vramC = moe ? css('--k-exp') : css('--k-ffn'), ramC = css('--k-cache'), gpu2C = css('--k-gpu2');
   const hot = css('--hot'), soft = css('--accent-soft'), free = css('--k-free');
-  const whereC = (w) => (w === 'ram' ? ramC : w === 'vram1' ? gpu2C : vramC); // by where the layer's experts or MLP live
+  const whereC = (w) => (w === 'ram' ? ramC : w !== 'vram' ? gpu2C : vramC); // by where the layer's experts or MLP live (any card after the first shares a colour)
   const xL = 0, xA = 28, wA = 20, xE = xA + wA + 8, right = model.loop ? 30 : 6;
   const wE = W - xE - right;
   g.fillStyle = ink3;

@@ -10,9 +10,9 @@ Watch a local LLM run on real hardware: weights, KV cache and activations moving
   what each step is for.
 - **Zoom in** on any part: CPU dies and cores, the GPU's compute units and memory chips, chipsets, drives. Click it
   again to zoom back out.
-- **Plan placement.** Send each layer's attention and experts to the first GPU's VRAM, a second GPU's or RAM, and
-  see at once whether it fits, how fast it should decode, and the `llama-server` or `vllm serve` flags for it; then
-  simulate the plan.
+- **Plan placement.** Send each layer's attention and experts to any GPU's VRAM or to RAM (or let Auto pick the
+  place that slows decoding least), and see at once whether it fits, how fast it should decode, and the
+  `llama-server` or `vllm serve` flags for it; then simulate the plan.
 - **Other machines and models.** Switch machines from the top right: a second bundled one is a Dell PowerEdge
   XE7745 server (two EPYC 9965, eight RTX PRO 6000 cards behind four PCIe switches), described from the vendors'
   documents with nothing measured. Or import a machine description. Read a GGUF model's shape from its header, in

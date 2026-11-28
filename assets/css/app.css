@@ -115,8 +115,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 #side.drop { outline: 2px dashed var(--accent); outline-offset: -6px; background: color-mix(in srgb, var(--accent-soft) 60%, var(--side)); }
 #main.drop { outline: 2px dashed var(--accent); outline-offset: -8px; }
 /* the + menu */
-.menu { position: fixed; z-index: 50; width: 280px; max-width: calc(100vw - 16px); background: var(--card); border: 1px solid var(--line);
+.menu { position: fixed; z-index: 50; width: 280px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; background: var(--card); border: 1px solid var(--line);
   border-radius: 0; box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; gap: 1px; }
+/* a row or a rule of a menu keeps its height when the menu has to scroll (a list of many cards on a short screen) */
+.menu > * { flex: none; }
 .menu-item { display: grid; grid-template-columns: 16px 1fr; gap: 10px; align-items: start; text-align: left; border: 0; background: transparent;
   padding: 7px 10px; border-radius: 0; cursor: pointer; color: var(--ink); }
 .menu-item .ico { color: var(--accent); margin-top: 1px; }
@@ -338,27 +340,41 @@ details.pl-how summary { cursor: pointer; font-size: 11.5px; color: var(--ink-2)
 .cell span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell.vram { background: color-mix(in srgb, var(--k-exp) 15%, var(--card)); border-color: color-mix(in srgb, var(--k-exp) 45%, transparent); }
 .cell.ram { background: color-mix(in srgb, var(--k-cache) 18%, var(--card)); border-color: color-mix(in srgb, var(--k-cache) 50%, transparent); }
-.cell.vram1 { background: color-mix(in srgb, var(--k-gpu2) 17%, var(--card)); border-color: color-mix(in srgb, var(--k-gpu2) 50%, transparent); }
+/* a card after the first: one colour for all of them, the cell's label says which */
+.cell.far { background: color-mix(in srgb, var(--k-gpu2) 17%, var(--card)); border-color: color-mix(in srgb, var(--k-gpu2) 50%, transparent); }
 .cell:disabled { cursor: default; opacity: 0.75; }
 .cell[aria-disabled="true"] { cursor: default; }
-/* Where a click sends a part, on a machine with a second GPU: the three places, each with what the plan leaves
-   free there. It stays under the panel's header while the grid scrolls. */
-.pl-send { position: sticky; top: var(--send-top, 32px); z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 4px;
+/* Where a click sends a part, on a machine with more than one GPU: one list (Auto, each card's VRAM, RAM) whose
+   button shows the choice, the card it is and what the plan leaves free there. It stays under the panel's header
+   while the grid scrolls. The button and the list's rows share one layout, and a stripe in the place's colour. */
+.pl-send { position: sticky; top: var(--send-top, 32px); z-index: 2; display: flex; flex-direction: column; gap: 3px;
   margin: 0 -16px 6px; padding: 5px 16px 7px; background: var(--card); border-bottom: 1px solid var(--line); }
-.pl-send-h { grid-column: 1 / -1; font-size: 10.5px; color: var(--ink-3); }
-.send { --place: var(--k-exp); display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; padding: 4px 5px 4px 6px;
-  border: 1px solid var(--line-2); border-left: 3px solid var(--place); border-radius: 0; background: var(--card); color: var(--ink); cursor: pointer;
-  text-align: left; font-size: 11px; line-height: 1.25; }
-.send.vram1 { --place: var(--k-gpu2); }
-.send.ram { --place: var(--k-cache); }
-.send b, .send span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.send b { font-size: 11.5px; }
-.send .sub { color: var(--ink-3); font-size: 10.5px; }
-.send .mono { font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); }
-.send .mono i { font-family: var(--font-ui, inherit); font-style: normal; font-size: 9.5px; color: var(--ink-3); }
-.send .mono.over, .send .mono.over i { color: var(--bad); }
-.send:hover { border-color: var(--place); }
-.send[aria-pressed="true"] { background: color-mix(in srgb, var(--place) 17%, var(--card)); border-color: var(--place); box-shadow: inset 0 0 0 1px var(--place); }
+.pl-send-h { font-size: 10.5px; color: var(--ink-3); }
+.send-btn, .send-opt { --place: var(--k-exp); display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; min-width: 0;
+  border-radius: 0; border-left: 3px solid var(--place); background: var(--card); color: var(--ink); cursor: pointer; text-align: left; font-size: 11.5px; line-height: 1.3; }
+.send-btn { grid-template-columns: 54px minmax(0, 1fr) auto 10px; min-height: 30px; padding: 5px 8px 5px 7px; border-top: 1px solid var(--line-2); border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); }
+.send-opt { padding: 6px 8px 6px 7px; border-top: 0; border-right: 0; border-bottom: 0; }
+.send-btn.auto, .send-opt.auto { --place: var(--accent); }
+.send-btn.far, .send-opt.far { --place: var(--k-gpu2); }
+.send-btn.ram, .send-opt.ram { --place: var(--k-cache); }
+.send-btn b, .send-btn .sub, .send-opt b, .send-opt .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.send-btn .sub, .send-opt .sub { color: var(--ink-3); font-size: 10.5px; }
+/* Auto has nothing free to report: its description takes the room */
+.send-btn.auto .sub, .send-opt.auto .sub { grid-column: 2 / span 2; }
+.send-btn.auto .caret { grid-column: 4; }
+.send-btn .mono, .send-opt .mono { font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); white-space: nowrap; text-align: right; }
+.send-btn .mono i, .send-opt .mono i { font-family: var(--font-ui, inherit); font-style: normal; font-size: 9.5px; color: var(--ink-3); }
+.send-btn .mono.over, .send-btn .mono.over i, .send-opt .mono.over, .send-opt .mono.over i { color: var(--bad); }
+.send-btn .caret { align-self: center; color: var(--ink-3); }
+.send-btn .caret svg { width: 10px; height: 10px; display: block; }
+.send-btn:hover, .send-btn[aria-expanded="true"] { border-color: var(--place); }
+.send-btn[aria-expanded="true"] .caret { color: var(--place); }
+.send-opt:hover, .send-opt:focus-visible { background: var(--accent-soft); outline: none; }
+.send-opt[aria-checked="true"] { background: color-mix(in srgb, var(--ink) 7%, var(--card)); }
+.send-opt[aria-checked="true"]:hover, .send-opt[aria-checked="true"]:focus-visible { background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
+/* idle cards of a many-card machine: one line where their budgets would be */
+.pl-budget-h.idle { margin: 0; color: var(--ink-3); }
+.pl-budget-h.idle b { color: var(--ink-3); }
 .loopmark { color: var(--ink-3); font-size: 9.5px; margin-left: 2px; }
 .mobile-only { display: none; }
 /* ---------- collapsed panels (wide screens: both dock; medium: the details panel docks) ---------- */

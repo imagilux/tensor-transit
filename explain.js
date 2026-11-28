@@ -1,6 +1,7 @@
 // What a step is for, in a few sentences, for the expandable step card. An event can carry its own text in
 // `why`; otherwise the text follows from the step: operation, unit, regions touched, batch size, model shape.
 import { fmtBytes } from './sim.js';
+import { REF } from './planner.js';
 
 const num = (x) => (x == null ? '?' : Number(x).toLocaleString('en'));
 
@@ -16,10 +17,34 @@ function diskShare(P, machine) {
   return share;
 }
 
+// How steps name a machine's cards: "the first GPU" and "the second GPU" with two of them, "GPU 1", "GPU 5"...
+// with more. `of` takes a processor (`gpu`, `gpu1`...) or a memory (`vram`, `vram1`...).
+function cardNames(machine) {
+  const gpus = (machine && machine.gpus) || [];
+  const many = gpus.length > 2;
+  const index = (unit) => { const i = gpus.indexOf(unit); if (i >= 0) return i; const k = /(\d+)$/.exec(unit || ''); return k ? +k[1] : 0; };
+  const of = (unit) => { const k = index(unit); return many ? `GPU ${k + 1}` : k ? 'the second GPU' : 'the first GPU'; };
+  const L = (machine && machine.links) || [];
+  const mem = (unit) => { const k = index(unit), l = L.find((x) => x.kind === 'gddr' && x.gpu === gpus[k]); return l ? l.gbps : null; };
+  return {
+    many, of, home: of(gpus[0] || 'gpu'), Of: (unit) => of(unit).replace(/^t/, 'T'),
+    // whether that card reads its memory slower than the first one does (true on the bundled machine, false between twins)
+    slower: (unit) => { const a = mem(unit), b = mem(gpus[0]); return a != null && b != null && a < b; },
+    // a card behind the other processor's switches: what goes there from the first card also crosses the link between the sockets
+    across: (unit) => (((machine && machine.routes) || {})[`gpu>${gpus[index(unit)]}`] || []).some((h) => /^xgmi/.test(h)),
+    apart: many ? 'Cards do not exchange data directly' : 'The two cards do not exchange data directly',
+  };
+}
+
 export function explainStep(e, P, model, machine) {
   if (!e) return null;
   if (e.why) return e.why;
   const m = model || { dims: {} };
+  const N = cardNames(machine);
+  // a card after the first one, by the processor a step names (`gpu1`, `gpu2`..., or the machine's own id for it)
+  const isOther = (id) => /^gpu\d+$/.test(id || '') || (!!id && ((machine && machine.gpus) || []).indexOf(id) > 0);
+  // the machine the planner's measurements were made on: what was measured with its second card holds there only
+  const measuredHere = !machine || machine.id === REF.machine;
   const d = m.dims || {};
   const ex = m.experts;
   const llama = m.format === 'gguf';
@@ -63,35 +88,38 @@ export function explainStep(e, P, model, machine) {
       const weight = share == null ? '' : share >= 0.5 ? ', so this is most of a cold start' : `, so the read is about ${Math.round(share * 20) * 5} % of this cold start and copying to the GPU most of the rest`;
       return `Reading the model from ${name} into RAM, where it stays as page cache. llama-server maps the file with MAP_POPULATE, so all ${file} are read before anything goes to the GPU. ${where} and reads about ${rate} GB/s (${how})${weight}; the page cache is why the next start is fast.`;
     }
-    const otherGpu = (id) => /^gpu\d+$/.test(id || '');
-    if ((otherGpu(e.dst) || otherGpu(e.src)) && e.src !== 'cpu' && e.dst !== 'cpu') {
-      const out = otherGpu(e.dst);
+    if ((isOther(e.dst) || isOther(e.src)) && e.src !== 'cpu' && e.dst !== 'cpu') {
+      const out = isOther(e.dst);
+      const card = N.of(out ? e.dst : e.src), home = N.home;
       const of = batch ? `the batch's ${num(e.n)} tokens` : 'the token';
-      if (e.part === 'head') return `The token's final state (${bytes}) goes to the second GPU, which holds the output head. The two cards do not exchange data directly: the copy goes through host memory. The scores then leave for the CPU from that card.`;
+      // on a server, a card behind the other processor's switches is further away
+      const socket = N.across(out ? e.dst : e.src) ? ' That card hangs off the other processor, so the copy also crosses the link between the sockets.' : '';
+      if (e.part === 'head') return `The token's final state (${bytes}) goes to ${card}, which holds the output head. ${N.apart}: the copy goes through host memory.${socket} The scores then leave for the CPU from that card.`;
       if (e.part === 'attn') {
-        // attention weights on the second GPU, the KV cache on the first: four crossings per pass
-        if (/Q, K, V/.test(label)) return `The query, key and value of ${of} (${bytes}) come back to the first GPU, which holds the KV cache and runs attention over it.`;
-        if (/Attention output/.test(label)) return `The attention result for ${of} (${bytes}) goes to the second GPU again: the output projection's weights live there too.`;
+        // attention weights on another GPU, the KV cache on the first: four crossings per pass
+        if (/Q, K, V/.test(label)) return `The query, key and value of ${of} (${bytes}) come back to ${home}, which holds the KV cache and runs attention over it.`;
+        if (/Attention output/.test(label)) return `The attention result for ${of} (${bytes}) goes to ${card} again: the output projection's weights live there too.`;
         return out
-          ? `The state of ${of} (${bytes}) goes to the second GPU, which holds this layer's attention weights and computes the query, key and value there. The two cards do not exchange data directly: the copy goes through host memory, over each card's own PCIe link.`
-          : `The projected result (${bytes}) comes back to the first GPU for the rest of the layer. That makes two round trips between the cards for one attention pass: the price of keeping this layer's attention weights off the first GPU's memory. Modelled, not measured.`;
+          ? `The state of ${of} (${bytes}) goes to ${card}, which holds this layer's attention weights and computes the query, key and value there. ${N.apart}: the copy goes through host memory, over each card's own PCIe link.${socket}`
+          : `The projected result (${bytes}) comes back to ${home} for the rest of the layer. That makes two round trips between the cards for one attention pass: the price of keeping this layer's attention weights off ${home}'s memory. Modelled, not measured.`;
       }
       if (batch) {
         return out
-          ? `The states of the batch's ${num(e.n)} tokens (${bytes}) go to the second GPU, which holds this layer's weights. The two cards do not exchange data directly: the copy goes through host memory, over each card's own PCIe link.`
-          : `The second GPU's results for the ${num(e.n)} tokens (${bytes}) come back to the first GPU, which runs the next layers.`;
+          ? `The states of the batch's ${num(e.n)} tokens (${bytes}) go to ${card}, which holds this layer's weights. ${N.apart}: the copy goes through host memory, over each card's own PCIe link.${socket}`
+          : `${N.Of(e.src)}'s results for the ${num(e.n)} tokens (${bytes}) come back to ${home}, which runs the next ${N.many ? 'steps' : 'layers'}.`;
       }
       return out
-        ? `The token's current state (a vector of ${num(d.hidden)} numbers, ${bytes}) goes to the second GPU, which holds this layer's weights. The two cards do not exchange data directly: the copy goes through host memory, and each side waits for the other. This round trip is the price of keeping these weights off the first GPU's memory, and it costs less than running the pass on the CPU.`
-        : `The result (${bytes}) comes back to the first GPU, which holds the KV cache and every other layer. Again the copy is tiny; the cost is the wait on both sides.`;
+        ? `The token's current state (a vector of ${num(d.hidden)} numbers, ${bytes}) goes to ${card}, which holds this layer's weights. ${N.apart}: the copy goes through host memory, and each side waits for the other.${socket} This round trip is the price of keeping these weights off ${home}'s memory, and it costs less than running the pass on the CPU.`
+        : `The result (${bytes}) comes back to ${home}, which holds the KV cache${N.many ? '' : ' and every other layer'}. Again the copy is tiny; the cost is the wait on both sides.`;
     }
     if (e.src === 'ram' && /^vram\d+$/.test(e.dst || '')) {
       const r = R(e.fill);
-      if (r && r.kind === 'vision') return `Copying the vision projector (${bytes}), the part that turns images into tokens the model can read, to the second GPU, which will encode images there. That keeps it out of the first GPU's memory.`;
-      const then = r && r.kind === 'weights.attn' ? 'Its projections will run there, two round trips away from the first GPU for every pass, while attention over the KV cache stays on the first GPU.'
+      const card = N.of(e.dst), home = N.home;
+      if (r && r.kind === 'vision') return `Copying the vision projector (${bytes}), the part that turns images into tokens the model can read, to ${card}, which will encode images there. That keeps it out of ${home}'s memory.`;
+      const then = r && r.kind === 'weights.attn' ? `Its projections will run there, two round trips away from ${home} for every pass, while attention over the KV cache stays on ${home}.`
         : r && r.kind === 'weights.head' ? "It will run there: every token's final state crosses to that card once, and the scores leave from it."
-          : 'It will run there, a round trip away from the first GPU for every token.';
-      return `Copying ${r ? (r.kind === 'weights.head' ? 'the ' : '') + r.label.toLowerCase() : 'this part'} (${bytes}) from the page cache to the second GPU's VRAM, over that card's own PCIe link. ${then}`;
+          : `It will run there, a round trip away from ${home} for every token.`;
+      return `Copying ${r ? (r.kind === 'weights.head' ? 'the ' : '') + r.label.toLowerCase() : 'this part'} (${bytes}) from the page cache to ${card}'s VRAM, over that card's own PCIe link. ${then}`;
     }
     if (e.src === 'ram' && e.dst === 'vram') {
       if (e.fill) {
@@ -117,7 +145,10 @@ export function explainStep(e, P, model, machine) {
     if (e.reserve === 'kv:swa' || /sliding-window/.test(label)) {
       return `Reserving the KV cache for the sliding-window passes. They only look back ${num(win)} tokens, so their slots are small and are overwritten in a ring.`;
     }
-    if (e.fill === 'cbuf1') return 'Reserving the second GPU\'s own compute buffers and runtime: every card that holds part of the model needs its own, here far smaller than the first GPU\'s because only a few layers\' weights run there.';
+    if (/^cbuf\d+$/.test(e.fill || '')) {
+      const r = R(e.fill);
+      return `Reserving ${N.of(r ? r.on : 'vram1')}'s own compute buffers and runtime: every card that holds part of the model needs its own, here far smaller than ${N.home}'s because only a few layers' weights run there.`;
+    }
     if (e.fill === 'cbuf') return 'Reserving compute buffers: scratch memory for the intermediate results of a whole batch (up to 512 tokens), plus the GPU runtime itself. It grows with batch size and context.';
     if (e.fill === 'pc:vision' || /vision/i.test(label)) {
       const r = R(e.fill);
@@ -135,9 +166,9 @@ export function explainStep(e, P, model, machine) {
         : `A token is just a number. The CPU looks up its row in the embedding table (${num(d.vocab)} rows of ${num(d.hidden)} numbers), which llama.cpp keeps in RAM because it is only a lookup, and sends the vector to the GPU.`;
     }
     if (k === 'attn') {
-      const far = /^gpu\d+$/.test(e.on || '');
-      if (e.step === 'qkv' && far) return `This layer's attention weights live on the second GPU, so that card computes the query, key and value projections${batch ? ` for the ${num(e.n)} tokens` : ''}, reading ${fmtBytes(readBytes)} from its own memory. The first GPU then runs attention over the KV cache, which stays in its VRAM.`;
-      if (e.step === 'proj' && far) return `The second GPU applies the attention output projection${batch ? ` to the ${num(e.n)} tokens` : ''}, then the result goes back to the first GPU.`;
+      const far = isOther(e.on);
+      if (e.step === 'qkv' && far) return `This layer's attention weights live on ${N.of(e.on)}, so that card computes the query, key and value projections${batch ? ` for the ${num(e.n)} tokens` : ''}, reading ${fmtBytes(readBytes)} from its own memory. ${N.Of('gpu')} then runs attention over the KV cache, which stays in its VRAM.`;
+      if (e.step === 'proj' && far) return `${N.Of(e.on)} applies the attention output projection${batch ? ` to the ${num(e.n)} tokens` : ''}, then the result goes back to ${N.home}.`;
       if (e.step === 'qkv') return "This layer's attention weights live in RAM, so the CPU computes the query, key and value projections. The GPU then runs attention over the KV cache, which stays in VRAM.";
       if (e.step === 'proj') return 'The CPU applies the attention output projection, then the result goes back to the GPU.';
       const full = /^Full/.test(label);
@@ -150,16 +181,21 @@ export function explainStep(e, P, model, machine) {
         ? `Attention: the new token compares its query with the keys of earlier tokens in this pass's slot and blends their values into its state. It reads ${own ? "this layer's attention weights and " : ''}${kvRead ? fmtBytes(kvRead[1]) : 'part'} of the KV cache, then writes its own key and value so later tokens can see it.`
         : `Sliding-window attention: the new token compares itself only with the last ${num(win)} tokens, so its cache read stays small however long the context grows. Its key and value go into a ring that keeps the last ${num(win)}.`;
     }
-    const onGpu2 = /^gpu\d+$/.test(e.on || '');
+    const onGpu2 = isOther(e.on);
+    // that card against the first: slower memory on the bundled machine, the same between twins
+    const card = onGpu2 ? N.of(e.on) : '', slow = onGpu2 && N.slower(e.on);
     if (k === 'moe' && onGpu2) {
+      // the bundled machine's prompt speeds were measured with experts on its second card; elsewhere this is the model
+      const how = slow && measuredHere ? `Its memory and compute are slower than ${N.home}'s, yet prompts were measured at the same speed as with these experts in RAM, where each batch needs a copy to the GPU first.`
+        : `The pass is given the time it would take on ${N.home}, plus reading the layer from that card's memory${slow ? ', which is slower' : ''}: a model, not a measurement.`;
       return batch
-        ? `Mixture of experts for ${num(e.n)} tokens on the second GPU: nearly every expert is picked by some token, so the whole layer's experts (${fmtBytes(readBytes)}) are read from that card's own memory, once for the batch. Its memory and compute are slower than the first GPU's, yet prompts were measured at the same speed as with these experts in RAM, where each batch needs a copy to the GPU first.`
-        : `Mixture of experts on the second GPU: this layer's experts live in its VRAM, which leaves the first GPU's memory to everything else. The router picked ${ex ? ex.used : 'a few'} of ${ex ? ex.count : 'many'}; the second GPU reads just those (${fmtBytes(readBytes)}) from its own, slower memory and computes them. Slower than on the first GPU, faster than the CPU reading them from RAM.`;
+        ? `Mixture of experts for ${num(e.n)} tokens on ${card}: nearly every expert is picked by some token, so the whole layer's experts (${fmtBytes(readBytes)}) are read from that card's own memory, once for the batch. ${how}`
+        : `Mixture of experts on ${card}: this layer's experts live in its VRAM, which leaves ${N.home}'s memory to everything else. The router picked ${ex ? ex.used : 'a few'} of ${ex ? ex.count : 'many'}; ${card} reads just those (${fmtBytes(readBytes)}) from its own${slow ? ', slower' : ''} memory and computes them. ${slow ? `Slower than on ${N.home}` : `The trip there and back makes it slower than on ${N.home}`}, faster than the CPU reading them from RAM.`;
     }
     if (k === 'ffn' && onGpu2) {
       return batch
-        ? `The MLP for ${num(e.n)} tokens on the second GPU: every weight of the layer is read from that card's memory, once for the whole batch.`
-        : `MLP on the second GPU: all ${fmtBytes(readBytes)} of the layer are read from that card's own, slower memory for every token.`;
+        ? `The MLP for ${num(e.n)} tokens on ${card}: every weight of the layer is read from that card's memory, once for the whole batch.`
+        : `MLP on ${card}: all ${fmtBytes(readBytes)} of the layer are read from that card's own${slow ? ', slower' : ''} memory for every token.`;
     }
     if (k === 'moe') {
       if (batch) {
@@ -179,7 +215,7 @@ export function explainStep(e, P, model, machine) {
     if (k === 'head') {
       const last = /last prompt token/.test(label) ? ' Only the last prompt token needs scores: its best next token is the first word of the answer.' : '';
       const tied = m.tied_embeddings ? ' This model reuses its embedding table here (tied embeddings), so the whole table is read for every token.' : '';
-      const where = onGpu2 ? ` Here the matrix (${fmtBytes(readBytes)}) lives on the second GPU, which leaves that much of the first GPU's memory to everything else and reads it from slower memory for every token. Modelled, not measured.` : '';
+      const where = onGpu2 ? ` Here the matrix (${fmtBytes(readBytes)}) lives on ${card}, which leaves that much of ${N.home}'s memory to everything else${slow ? ' and reads it from slower memory for every token' : ''}. Modelled, not measured.` : '';
       return `Output head: the final state is multiplied by the vocabulary matrix (${num(d.vocab)} × ${num(d.hidden)}) to score every possible next token.${last}${tied}${where}`;
     }
     if (k === 'sample') return 'Sampling turns the scores into one token (temperature, top-p). That token is printed and becomes the next input.';

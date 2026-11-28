@@ -7,7 +7,7 @@ import { Timeline } from './timeline.js';
 import { loadBundled, connect, localIdeas, saveLocalIdea, localGet, localSet } from './channel.js';
 import { modelFromGguf, checkModel, slug } from './gguf.js';
 import { el, drawModel, placementOf } from './ui.js';
-import { partsOf, defaultPlan, budget, estimate, flags, autoFit, planScenario, planLifecycle, canLifecycle, prefillSeconds, calFor, useMachine, hasGpu2, canGpu2, REF } from './planner.js';
+import { partsOf, defaultPlan, budget, estimate, flags, autoFit, autoPlace, partCost, planScenario, planLifecycle, canLifecycle, prefillSeconds, calFor, useMachine, otherCards, canGpu2, REF } from './planner.js';
 import { explainStep } from './explain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -715,7 +715,7 @@ function keySection() {
 // ---------- the right panel's pages ----------
 const PAGES = {
   details: { label: 'Details', icon: 'details', hint: 'The part you clicked, the scenario, the model, memory in use' },
-  plan: { label: 'Plan placement', icon: 'plan', hint: "Move a model's parts between VRAM, a second GPU and RAM: fit, speed, flags" },
+  plan: { label: 'Plan placement', icon: 'plan', hint: "Move a model's parts between the GPUs' VRAM and RAM: fit, speed, flags" },
   key: { label: 'Key', icon: 'key', hint: 'What the colours and labels mean' },
 };
 function setPage(page) {
@@ -840,6 +840,7 @@ function partOf(id) {
 function modelSection(m, standalone = false) {
   const canvas = el('canvas', { id: standalone ? 'model-canvas-sel' : 'model-canvas', style: 'width:100%;display:block' });
   const place = placementOf(m, S.P && S.P.scn.model === m.id ? S.P : null);
+  const otherGpu = place.some((w) => /^vram\d+$/.test(w)); // some layer's experts or MLP sit on a card after the first
   const sec = el('section', {},
     el('h3', { text: standalone ? 'Model' : 'Model in this scenario' }),
     el('h2', { text: m.name }),
@@ -855,8 +856,8 @@ function modelSection(m, standalone = false) {
     el('div', { class: 'legend-rows', style: 'grid-template-columns: auto 1fr' },
       el('i', { style: 'background: var(--k-attn)' }), 'Full attention (outlined: sliding window)',
       el('i', { style: `background: var(${m.kind === 'moe' ? '--k-exp' : '--k-ffn'})` }), m.kind === 'moe' ? 'Experts held in VRAM' : 'MLP in VRAM',
-      ...(place.includes('vram1') ? [el('i', { style: 'background: var(--k-gpu2)' }), "Held in the second GPU's VRAM (run there)"] : []),
-      ...(place.includes('ram') || !place.includes('vram1') ? [el('i', { style: 'background: var(--k-cache)' }), 'Held in RAM (run on the CPU)'] : []),
+      ...(otherGpu ? [el('i', { style: 'background: var(--k-gpu2)' }), `Held in ${(S.machine.gpus || []).length > 2 ? "another GPU's" : "the second GPU's"} VRAM (run there)`] : []),
+      ...(place.includes('ram') || !otherGpu ? [el('i', { style: 'background: var(--k-cache)' }), 'Held in RAM (run on the CPU)'] : []),
       el('i', { style: 'background: var(--hot)' }), 'Chosen by the router at this instant'));
   requestAnimationFrame(() => drawModel(canvas, m, place, null));
   return sec;
@@ -1047,20 +1048,24 @@ function scenarioPlan(m) {
 function samePlan(a, b) {
   return a.ctx === b.ctx && a.kv === b.kv && Math.abs(a.cbuf - b.cbuf) < MiB && Object.keys(a.place).every((k) => a.place[k] === b.place[k]);
 }
-// Where the plan puts a part on the machine shown: a part planned for a second GPU counts as on the first one
-// where there is no second GPU to use (a plan made on another machine).
+// The cards after the first that a plan for this model may use on the machine shown (none with one GPU, or with
+// a runtime that uses one), each with its place (`vram1`, `vram2`...), its unit on the map and its figures.
+const farOf = (m) => otherCards(m, S.machine);
+// Where the plan puts a part on the machine shown: a part planned for a card this machine lacks counts as on the
+// first one (a plan made on another machine).
 function placeOn(m, plan, id) {
   const w = plan.place[id];
-  return w === 'vram1' && !hasGpu2(m, S.machine) ? 'vram' : w;
+  return /^vram\d+$/.test(w) && !farOf(m).by[w] ? 'vram' : w;
 }
 function layersAt(m, plan, kind, where) {
   return partsOf(m).filter((p) => p.kind === kind && !p.fixed && p.layer != null && placeOn(m, plan, p.id) === where).map((p) => p.layer).sort((a, b) => a - b);
 }
 const ramLayers = (m, plan, kind) => layersAt(m, plan, kind, 'ram');
-// The names of the places: with a second GPU to choose from, the two cards' memories are numbered.
-const WHERE = { vram: 'VRAM', vram1: 'VRAM 2', ram: 'RAM' };
-const WHERE2 = { ...WHERE, vram: 'VRAM 1' };
-const whereNames = (m) => (hasGpu2(m, S.machine) ? WHERE2 : WHERE);
+// The names of the places: with other GPUs to choose from, the cards' memories are numbered (VRAM 1, VRAM 2...).
+function whereNames(m) {
+  const far = farOf(m);
+  return { vram: far.length ? 'VRAM 1' : 'VRAM', ...Object.fromEntries(far.map((c) => [c.place, c.label])), ram: 'RAM' };
+}
 function rangeText(ns) {
   const out = [];
   for (let i = 0; i < ns.length;) {
@@ -1073,7 +1078,7 @@ function rangeText(ns) {
 }
 function planLabel(m, plan) {
   const ffKind = m.kind === 'moe' ? 'exp' : 'ffn', ffName = m.kind === 'moe' ? 'experts' : 'MLP';
-  // what sits on the second GPU, then what sits in RAM
+  // what sits on each other GPU, then what sits in RAM
   const held = (where) => {
     const bits = [];
     const ff = layersAt(m, plan, ffKind, where);
@@ -1083,8 +1088,7 @@ function planLabel(m, plan) {
     for (const p of partsOf(m)) if (p.layer == null && !p.fixed && placeOn(m, plan, p.id) === where) bits.push(p.kind === 'vision' ? 'vision' : 'output head');
     return bits;
   };
-  const far = held('vram1'), ram = held('ram');
-  const where = [far.length ? 'VRAM 2: ' + far.join('; ') : null, ram.length ? 'RAM: ' + ram.join('; ') : null].filter(Boolean).join(' · ');
+  const where = [...farOf(m).map((c) => [c.label, held(c.place)]), ['RAM', held('ram')]].filter(([, bits]) => bits.length).map(([name, bits]) => `${name}: ${bits.join('; ')}`).join(' · ');
   return `${where || 'all in VRAM'} · ${fmtCtx(plan.ctx)} ${plan.kv}`;
 }
 // The measured run this plan reproduces, if any: the same experts on the CPU and on the second GPU, the vision
@@ -1092,8 +1096,9 @@ function planLabel(m, plan) {
 function measuredMatch(m, plan) {
   const cal = calFor(m);
   if (!cal.measured || plan.ctx !== cal.ctx || plan.kv !== cal.kv || Math.abs(plan.cbuf - (cal.cbuf_bytes || 0)) >= MiB) return null;
-  // every measured layout kept attention and the output head on the first GPU
+  // every measured layout kept attention and the output head on the first GPU, and used two cards at most
   if (partsOf(m).some((p) => (p.kind === 'attn' || p.kind === 'head') && !p.fixed && placeOn(m, plan, p.id) !== 'vram')) return null;
+  if (partsOf(m).some((p) => !['vram', 'vram1', 'ram'].includes(placeOn(m, plan, p.id)))) return null;
   const cpu = ramLayers(m, plan, 'exp').join(','), far = layersAt(m, plan, 'exp', 'vram1').join(',');
   return cal.measured.find((x) => x.cpu.join(',') === cpu && (x.gpu2 || []).join(',') === far && (!m.vision || placeOn(m, plan, 'vision') === (x.vision || 'ram'))) || null;
 }
@@ -1116,24 +1121,29 @@ function setPlan(next) {
   S.drafts.set(S.planModel, next);
   renderInspector();
 }
-// The place the picker above the grid names (on a machine with a second GPU): where the next click sends a part.
-const BRUSHES = ['vram', 'vram1', 'ram'];
-const brushOf = () => (BRUSHES.includes(S.brush) ? S.brush : 'vram1');
+// What the "Send to" list above the grid is set to (on a machine with more than one GPU): `auto`, where the planner
+// picks the place for each part, or a place the next clicks send parts to. Auto unless you choose another.
+function brushOf(m) {
+  return S.brush && (S.brush === 'vram' || S.brush === 'ram' || farOf(m).by[S.brush]) ? S.brush : 'auto';
+}
 function setBrush(id) {
   S.brush = id;
   renderInspector();
-  const btn = $('insp').querySelector(`.send[data-place="${id}"]`);
+  const btn = $('insp').querySelector('.send-btn');
   if (btn) btn.focus({ preventScroll: true });
 }
-// Where a click sends a part. With a second GPU to choose from: to the place the picker names; a part already
-// there goes back to the first GPU's VRAM (so a second click undoes the first), and a part that cannot go there
-// stays put. With one GPU, a click switches between VRAM and RAM.
-function clickTarget(m, p) {
-  const at = placeOn(m, S.plan, p.id);
+// Where a click sends a part. With other GPUs to choose from: to the place the list names, or with Auto to the
+// place that slows decoding least among those with room for it (planner.js, autoPlace). A part already off the
+// first GPU goes back to its VRAM on Auto, and so does a part already in the named place (a second click undoes
+// the first); a part that cannot go to the named place stays put. With one GPU, a click switches between VRAM and
+// RAM. `B` is the plan's budget when the caller has it.
+function clickTarget(m, p, B = null, plan = S.plan) {
+  const at = placeOn(m, plan, p.id);
   if (p.fixed) return at;
-  if (!hasGpu2(m, S.machine)) return at === 'vram' ? 'ram' : 'vram';
-  const to = brushOf();
-  if (to === 'vram1' && !canGpu2(m, p)) return at;
+  if (!farOf(m).length) return at === 'vram' ? 'ram' : 'vram';
+  const to = brushOf(m);
+  if (to === 'auto') return at === 'vram' ? autoPlace(m, plan, p, S.machine, { budget: B }) : 'vram';
+  if (farOf(m).by[to] && !canGpu2(m, p)) return at;
   return at === to ? 'vram' : to;
 }
 const cannotWhy = (p) => (p.kind === 'vision' ? 'only a vision encoder kept in its own file can be sent to another card' : 'this table is also the one tokens are looked up in');
@@ -1145,7 +1155,14 @@ function togglePart(p, range) {
   const last = range && S.lastCell ? parts.find((x) => x.id === S.lastCell) : null;
   if (last && last.kind === p.kind && last.layer != null && p.layer != null) {
     const lo = Math.min(last.layer, p.layer), hi = Math.max(last.layer, p.layer);
-    for (const x of parts) if (x.kind === p.kind && !x.fixed && x.layer >= lo && x.layer <= hi) place[x.id] = to;
+    // on Auto, a range leaving the first GPU is placed part by part, each where there is still room; parts of the
+    // range that already left stay where they are
+    const auto = farOf(m).length && brushOf(m) === 'auto' && to !== 'vram';
+    for (const x of parts) {
+      if (x.kind !== p.kind || x.fixed || x.layer < lo || x.layer > hi) continue;
+      if (!auto) place[x.id] = to;
+      else if (placeOn(m, { ...S.plan, place }, x.id) === 'vram') place[x.id] = autoPlace(m, { ...S.plan, place }, x, S.machine);
+    }
   } else place[p.id] = to;
   S.lastCell = p.id;
   // the readout above the grid gains and loses notes as parts move: keep the clicked cell where the pointer is
@@ -1172,25 +1189,79 @@ function budgetBlock(b) {
       el('i', { style: b.free >= 0 ? 'background:var(--k-free)' : 'background:var(--bad)' }), b.free >= 0 ? 'Free' : 'Over by', el('span', { class: 'num', text: fmtBytes(Math.abs(b.free)) }))];
 }
 
-// One part of the grid. `E` is the plan's estimate: the tooltip says what the click would cost per token.
-function planCell(p, E) {
+// One part of the grid. `E` is the plan's estimate and `B` its budget: the tooltip says where a click would send
+// the part and what that would cost per token.
+function planCell(p, E, B) {
   const m = S.models.get(S.planModel);
-  const names = whereNames(m), two = names === WHERE2;
-  const where = placeOn(m, S.plan, p.id), to = clickTarget(m, p);
+  const names = whereNames(m), far = farOf(m), brush = far.length ? brushOf(m) : null;
+  const where = placeOn(m, S.plan, p.id), to = clickTarget(m, p, B);
   let hint;
   if (p.fixed) hint = 'llama.cpp always keeps the token embeddings in RAM: one row is looked up per token.';
   else if (to !== where) {
     const d = estimate(m, { ...S.plan, place: { ...S.plan.place, [p.id]: to } }).short_ms - E.short_ms;
     const cost = Math.abs(d) < 0.005 ? 'decode speed unchanged' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)} ms per token`;
-    hint = `Click to send it to ${names[to]} (${cost}); shift-click sends a range.`;
-  } else hint = two && brushOf() === 'vram1' && !canGpu2(m, p) ? `It cannot go to ${names.vram1}: ${cannotWhy(p)}.` : `It is already in ${names[where]}.`;
-  const held = where === 'ram' ? 'RAM, run by the CPU' : where === 'vram1' ? "the second GPU's VRAM, run there" : two ? "the first GPU's VRAM" : 'VRAM';
+    // on Auto, say why this place: the least slowdown among the places with room, which is RAM when no card has
+    // any (or, on an odd machine, when the CPU is the cheaper place); a part no card can take just goes to RAM
+    let why = '';
+    if (brush === 'auto' && to !== 'vram' && canGpu2(m, p)) {
+      const ramWins = to === 'ram' && far.every((c) => partCost(m, p, 'ram', S.machine) < partCost(m, p, c.place, S.machine));
+      why = far.by[to] || ramWins ? ', the least slowdown with room for it' : ', as no other card has room for it';
+    }
+    hint = `Click to send it to ${names[to]}${why} (${cost}); shift-click sends a range.`;
+  } else hint = far.by[brush] && !canGpu2(m, p) ? `It cannot go to ${names[brush]}: ${cannotWhy(p)}.` : `It is already in ${names[where]}.`;
+  const card = far.by[where];
+  const held = where === 'ram' ? 'RAM, run by the CPU' : card ? `${card.name}'s VRAM, run there` : far.length ? `${far.length > 1 ? 'GPU 1' : 'the first GPU'}'s VRAM` : 'VRAM';
   return el('button', {
-    type: 'button', class: `cell ${where}`, 'data-part': p.id, disabled: p.fixed ? true : null, 'aria-disabled': !p.fixed && to === where ? 'true' : null,
+    type: 'button', class: `cell ${card ? 'far' : where}`, 'data-part': p.id, 'data-place': where, disabled: p.fixed ? true : null, 'aria-disabled': !p.fixed && to === where ? 'true' : null,
     title: `${p.label}: ${fmtBytes(p.bytes)} in ${held}${p.passes > 1 ? `, used ${p.passes} times per token` : ''}. ${hint}`,
     'aria-label': `${p.label}, ${fmtBytes(p.bytes)}, in ${names[where]}. ${hint}`,
     onclick: (ev) => togglePart(p, ev.shiftKey),
   }, el('span', { text: names[where] }), p.kind === 'attn' ? null : el('span', { class: 'mono', text: fmtBytes(p.bytes) }));
+}
+
+// The "Send to" list: where a click on the grid sends a part, on a machine with more than one GPU. Auto first (the
+// planner picks), then every card's VRAM and RAM, each with the card it is and what this plan leaves free there.
+function sendOptions(m, B) {
+  const names = whereNames(m);
+  // the card's model; on a machine that has several of the same, its slot first: that is what tells them apart, and
+  // the list's button cuts a long line short
+  const cardOf = (unit) => {
+    const [model, ...rest] = S.machine.nodes[unit].label.replace(/^(AMD|NVIDIA|Intel)\s+/i, '').replace(/^(Radeon|GeForce|Arc)\s+/i, '').split(' · ');
+    return [...rest, model].join(' · ');
+  };
+  return [
+    { id: 'auto', name: 'Auto', sub: 'Least slowdown, with room', title: 'The planner picks: a click sends a part to the place that slows decoding least among those with room for it (another card, or RAM when no card has room). A second click brings the part back to VRAM 1.' },
+    { id: 'vram', name: names.vram, sub: cardOf('gpu'), b: B.vram, what: S.machine.nodes.gpu.label },
+    ...farOf(m).map((c) => ({ id: c.place, name: c.label, sub: cardOf(c.unit), b: B[c.place], what: S.machine.nodes[c.unit].label })),
+    { id: 'ram', name: 'RAM', sub: 'The CPU runs it', b: B.ram, what: null },
+  ].map((o) => (o.b ? { ...o, title: `Clicks send parts to ${o.name}${o.what ? ` (${o.what})` : ', where the CPU runs them'}. With this plan: ${o.b.free >= 0 ? `${fmtBytes(o.b.free)} free of ${fmtBytes(o.b.cap)}` : `${fmtBytes(-o.b.free)} over its ${fmtBytes(o.b.cap)}`}.` } : o));
+}
+// What one option shows, in the list's button and in its rows: the place, what it is, and what is free there.
+function sendFace(o) {
+  return [el('b', { text: o.name }), el('span', { class: 'sub', text: o.sub }),
+    o.b ? el('span', { class: 'mono' + (o.b.free < 0 ? ' over' : '') }, fmtBytes(Math.abs(o.b.free)), el('i', { text: o.b.free >= 0 ? ' free' : ' over' })) : null];
+}
+const placeClass = (id) => (id === 'auto' || id === 'vram' || id === 'ram' ? id : 'far');
+function sendPicker(m, B) {
+  const cur = sendOptions(m, B).find((o) => o.id === brushOf(m));
+  const caret = el('span', { class: 'caret' });
+  caret.innerHTML = CARET;
+  return el('div', { class: 'pl-send' },
+    el('span', { class: 'pl-send-h', id: 'send-h', text: 'Send to' }),
+    el('button', {
+      type: 'button', class: `send-btn ${placeClass(cur.id)}`, 'aria-haspopup': 'menu', 'aria-expanded': S.menuKey === 'send' ? 'true' : 'false', 'data-menu': 'send',
+      'aria-label': `Send to: ${cur.name}. ${cur.title}`, title: `${cur.title} Open the list to choose another place.`, onclick: (ev) => sendMenu(ev.currentTarget),
+    }, ...sendFace(cur), caret));
+}
+function sendMenu(anchor) {
+  const m = S.models.get(S.planModel);
+  const cur = brushOf(m);
+  const rows = sendOptions(m, budget(m, S.plan, S.machine)).map((o) => ({ sep: o.id === 'vram' || o.id === 'ram', el: el('button', {
+    type: 'button', class: `opt send-opt ${placeClass(o.id)}`, role: 'menuitemradio', 'aria-checked': o.id === cur ? 'true' : 'false', 'aria-current': o.id === cur ? 'true' : null,
+    title: o.title, onclick: () => { closeMenu(); setBrush(o.id); },
+  }, ...sendFace(o)) }));
+  // Auto, the cards, RAM: three groups
+  openMenu(anchor, rows.flatMap((r) => [r.sep ? { el: el('div', { class: 'menu-sep', role: 'separator' }) } : null, r]), { match: true });
 }
 
 function plannerSection() {
@@ -1210,10 +1281,12 @@ function plannerSection() {
   const ref = scenarioPlan(m);
   const refE = ref && !samePlan(ref, plan) ? estimate(m, ref) : null;
   const meas = measuredMatch(m, plan);
-  // a second GPU this plan may use (null otherwise), and whether the plan puts anything on it
-  const g2 = hasGpu2(m, S.machine) ? cal.gpu2 : null;
-  const far = !!(B.vram1 && B.vram1.used > 0);
-  const tight = B.fits && (B.vram.free < 256 * MiB || (far && B.vram1.free < 256 * MiB));
+  // the other GPUs this plan may use (none with one GPU, or a runtime that uses one), and the ones it puts something on
+  const far = farOf(m), used = far.filter((c) => B[c.place].used > 0);
+  const other = far.length > 1 ? 'another GPU' : 'the second GPU';
+  // whether the other cards all cost the same per pass (auto-fit's search is exact then)
+  const sameKind = far.every((c) => c.bw === far[0].bw && c.pass_ms === far[0].pass_ms);
+  const tight = B.fits && (B.vram.free < 256 * MiB || used.some((c) => B[c.place].free < 256 * MiB));
   const names = whereNames(m), v1 = names.vram;
   // a card's model, without its vendor or the slot a many-card machine adds to tell its cards apart
   const gpuName = (id) => S.machine.nodes[id].label.split(' · ')[0].replace(/^(AMD|NVIDIA|Intel)\s+/i, '').replace(/^(Radeon|GeForce|Arc)\s+/i, '');
@@ -1243,9 +1316,13 @@ function plannerSection() {
 
   // in the panel's header, beside the page menu: the verdict (VRAM to spare in its tooltip) and the decode speed
   const room = (B.vram.free >= 0 ? `${fmtBytes(B.vram.free)} of ${v1} free` : `${v1} is ${fmtBytes(-B.vram.free)} short`) +
-    (far ? (B.vram1.free >= 0 ? `, ${fmtBytes(B.vram1.free)} of VRAM 2` : `, VRAM 2 is ${fmtBytes(-B.vram1.free)} short`) : '');
+    used.map((c) => (B[c.place].free >= 0 ? `, ${fmtBytes(B[c.place].free)} of ${c.label}` : `, ${c.label} is ${fmtBytes(-B[c.place].free)} short`)).join('');
   // every memory the plan overfills, by name
-  const short = [[v1, B.vram], ['VRAM 2', far ? B.vram1 : null], ['RAM', B.ram]].filter(([, b]) => b && b.free < 0).map(([n, b]) => `${n} is ${fmtBytes(-b.free)} short`);
+  const short = [[v1, B.vram], ...used.map((c) => [c.label, B[c.place]]), ['RAM', B.ram]].filter(([, b]) => b && b.free < 0).map(([n, b]) => `${n} is ${fmtBytes(-b.free)} short`);
+  // what stays free, for the verdict: each card in use by name, or the least of them when they are many
+  const spare = used.length > 2 ? `, and ${fmtBytes(Math.min(...used.map((c) => B[c.place].free)))} or more on each of the ${used.length} other cards in use`
+    : used.map((c) => `, ${fmtBytes(B[c.place].free)} of ${c.label}`).join('');
+  const tightIn = B.vram.free < 256 * MiB ? v1 : (used.find((c) => B[c.place].free < 256 * MiB) || { label: v1 }).label;
   const summary = el('div', { class: 'pl-status', 'aria-live': 'polite' },
     el('span', { class: `chip ${!B.fits ? 'bad' : tight ? 'assumed' : 'ok'}`, title: room, 'aria-label': `${!B.fits ? 'Does not fit' : tight ? 'Tight' : 'Fits'}: ${room}`, text: !B.fits ? 'Over' : tight ? 'Tight' : 'Fits' }),
     el('span', { class: 'mono', title: `${E.deep_tps.toFixed(1)} tok/s ${plan.ctx.toLocaleString('en')} tokens deep` }, el('b', { text: E.short_tps.toFixed(1) }), ' tok/s'));
@@ -1253,7 +1330,7 @@ function plannerSection() {
   const head = el('section', {},
     el('h3', { text: 'Placement planner' }),
     el('div', { class: 'pl-head' }, el('h2', { text: m.name }), el('button', { class: 'btn small', type: 'button', onclick: closePlanner, text: 'Close' })),
-    el('p', { style: 'margin:6px 0 10px', text: `Move parts of the model between ${g2 ? `the ${cards > 2 ? 'first ' : ''}two GPUs' VRAM and RAM` : 'VRAM and RAM'} and see whether it fits and how fast it should decode.${g2 && cards > 2 ? ` The planner places a model on two cards at most: the other ${cards - 2} stay idle.` : ''} Runtime: ${cal.runtime}.` }),
+    el('p', { style: 'margin:6px 0 10px', text: `Move parts of the model between ${far.length > 1 ? `the ${cards} GPUs' VRAM and RAM` : far.length ? "the two GPUs' VRAM and RAM" : 'VRAM and RAM'} and see whether it fits and how fast it should decode.${!far.length && cards > 1 ? ` ${cal.runtime} is planned on one card here: the other${cards > 2 ? 's stay' : ' stays'} idle.` : ''} Runtime: ${cal.runtime}.` }),
     el('div', { class: 'pl-controls' },
       mSel ? el('label', { class: 'wide' }, 'Model', mSel) : null,
       el('label', {}, 'Context', ctxSel),
@@ -1263,28 +1340,39 @@ function plannerSection() {
     el('div', { class: 'pl-presets', style: 'margin-top:10px' },
       ref ? el('button', { class: 'btn small', type: 'button', title: 'The split of the selected scenario', onclick: () => setPlan(scenarioPlan(m)), text: 'Scenario split' }) : null,
       el('button', { class: 'btn small', type: 'button', onclick: allVram, text: 'All in VRAM' }),
-      el('button', { class: 'btn small', type: 'button', title: g2 ? `Moves ${m.kind === 'moe' ? 'expert' : 'MLP'} layers off the first GPU, to the second GPU or to RAM, for the least slowdown that leaves 256 MiB free on each card`
+      el('button', { class: 'btn small', type: 'button', title: far.length ? `Moves ${m.kind === 'moe' ? 'expert' : 'MLP'} layers off the first GPU, to ${far.length > 1 ? 'the other GPUs' : 'the second GPU'} or to RAM, for ${sameKind ? 'the least slowdown' : 'a small slowdown (the fastest cards are filled first)'} that leaves 256 MiB free on each card`
         : `Moves ${m.kind === 'moe' ? 'expert' : 'MLP'} layers to RAM, the cheapest slowdown first, until 256 MiB of VRAM stay free`, onclick: () => setPlan(autoFit(m, plan, S.machine)), text: 'Auto-fit' })));
 
+  // one budget per memory in use. With one other card, its budget always shows; with several, the idle ones share a line
+  const shown = far.length === 1 ? far : used, idle = far.filter((c) => !shown.includes(c));
+  const idleLo = Math.min(...idle.map((c) => c.cap)), idleHi = Math.max(...idle.map((c) => c.cap));
+  const gap = () => el('div', { style: 'height:12px' });
   const fit = el('section', {},
     el('div', { class: 'pl-verdict' },
       el('span', { class: `chip ${!B.fits ? 'bad' : tight ? 'assumed' : 'ok'}`, text: !B.fits ? 'Does not fit' : tight ? 'Tight' : 'Fits' }),
       el('span', { text: !B.fits ? `${short.join(', ')}.`
-        : tight ? `Under 256 MiB left in ${far && B.vram.free >= 256 * MiB ? 'VRAM 2' : v1}: the server may fail to load or fail later at peak use.`
-          : `${fmtBytes(B.vram.free)} of ${v1} to spare${far ? `, ${fmtBytes(B.vram1.free)} of VRAM 2` : ''}.` })),
-    ...budgetBlock(g2 ? { ...B.vram, label: `VRAM 1 · ${gpuName('gpu')}` } : B.vram), el('div', { style: 'height:12px' }),
-    ...(g2 ? [...budgetBlock({ ...B.vram1, label: `VRAM 2 · ${gpuName('gpu1')}` }), el('div', { style: 'height:12px' })] : []),
+        : tight ? `Under 256 MiB left in ${tightIn}: the server may fail to load or fail later at peak use.`
+          : `${fmtBytes(B.vram.free)} of ${v1} to spare${spare}.` })),
+    ...budgetBlock(far.length ? { ...B.vram, label: `VRAM 1 · ${gpuName('gpu')}` } : B.vram), gap(),
+    ...shown.flatMap((c) => [...budgetBlock({ ...B[c.place], label: `${c.label} · ${gpuName(c.unit)}` }), gap()]),
+    ...(idle.length ? [el('div', { class: 'pl-budget-h idle' }, el('b', { text: `VRAM ${rangeText(idle.map((c) => c.k + 1))}` }),
+      ` · idle, ${idleLo === idleHi ? `${fmtBytes(idleLo)}${idle.length > 1 ? ' each' : ''}` : `${fmtBytes(idleLo)} to ${fmtBytes(idleHi)}`}`), gap()] : []),
     ...budgetBlock(B.ram),
     llama ? null : el('p', { class: 'pl-note', style: 'margin-top:8px', text: `vLLM hands whatever is left of its ${Math.round(cal.util * 100)} % share to more KV blocks (more requests at once). The KV line is what one ${plan.ctx.toLocaleString('en')}-token request needs.` }));
 
   const notes = [];
   if (E.notes.includes('attn')) notes.push('Attention in RAM is modelled, not measured: its Q, K, V and output projections run on the CPU (two round trips per pass) while attention over the KV cache stays on the GPU, with the cache in VRAM.');
   if (E.notes.includes('head')) notes.push('Output head in RAM is modelled, not measured.');
-  if (E.notes.includes('attn2')) notes.push('Attention on the second GPU is modelled, not measured: its Q, K, V and output projections run there (two round trips between the cards per pass) while attention over the KV cache stays on the first GPU, with the cache.');
-  if (E.notes.includes('head2')) notes.push('Output head on the second GPU is modelled, not measured: the final state crosses to that card once per token, and the scores leave from there.');
+  if (E.notes.includes('attn2')) notes.push(`Attention on ${other} is modelled, not measured: its Q, K, V and output projections run there (two round trips between the cards per pass) while attention over the KV cache stays on the first GPU, with the cache.`);
+  if (E.notes.includes('head2')) notes.push(`Output head on ${other} is modelled, not measured: the final state crosses to that card once per token, and the scores leave from there.`);
   if (E.notes.includes('depth')) notes.push(`The slowdown with depth was measured from ${cal.ctx_fit[0].toLocaleString('en')} to ${cal.ctx_fit[1].toLocaleString('en')} tokens with a ${cal.ctx_kv} cache. Past that, or with another cache type, it is scaled by the bytes read: an extrapolation.`);
   if (E.notes.includes('offload')) notes.push('vLLM copies offloaded weights over PCIe for every token (50 GB/s assumed, not measured), and it picks the layers itself, first layers first: only the total size counts.');
-  if (E.notes.includes('gpu2') && !meas && g2) notes.push(`${m.kind === 'moe' ? 'Experts' : 'MLP layers'} on the second GPU cost ${g2.pass_ms.toFixed(2)} ms per pass for the round trip between the cards, plus their bytes at ${(g2.bw / 1e9).toFixed(0)} GB/s. That rule comes from one measured layout${cal.derived ? ` on ${cal.derived.from}` : ''} (the experts of layers 0 and 20-23 there); any other choice of layers is modelled, not measured.`);
+  if (E.notes.includes('gpu2') && !meas && far.length) {
+    // what the cards in use read their memory at: one figure, or a range when they differ
+    const rates = [...new Set(used.map((c) => Math.round(c.bw / 1e9)))].sort((a, b) => a - b);
+    const rate = rates.length > 1 ? `each card's own rate (${rates[0].toLocaleString('en')} to ${rates[rates.length - 1].toLocaleString('en')} GB/s)` : `${(rates[0] || Math.round(far[0].bw / 1e9)).toLocaleString('en')} GB/s`;
+    notes.push(`${m.kind === 'moe' ? 'Experts' : 'MLP layers'} on ${other} cost ${far[0].pass_ms.toFixed(2)} ms per pass for the round trip between the cards, plus their bytes at ${rate}. That rule comes from one measured layout${cal.derived ? ` on ${cal.derived.from}` : ''} (the experts of layers 0 and 20-23 ${far.length > 1 ? 'on a second GPU' : 'there'}); any other choice of layers is modelled, not measured${far.length > 1 ? ', and so is every card after the second: no layout with three or more cards was run' : ''}.`);
+  }
   const delta = refE ? E.short_tps - refE.short_tps : 0;
   const speed = el('section', {},
     el('h3', { text: 'Decode speed (estimate)' }),
@@ -1314,20 +1402,12 @@ function plannerSection() {
     rows.push(el('div', { class: 'pl-row' + (a.passes > 1 ? ' loop' : '') },
       el('span', { class: 'n' }, String(l.i), a.passes > 1 ? el('span', { class: 'loopmark', text: `×${a.passes}` }) : null),
       el('span', { class: 'a' + (l.attn === 'full' ? ' full' : ''), text: l.attn === 'full' ? 'full' : 'swa' }),
-      planCell(a, E), planCell(f, E)));
+      planCell(a, E, B), planCell(f, E, B)));
   }
-  const globals = parts.filter((p) => p.layer == null).map((p) => el('div', { class: 'pl-row globals' }, el('span', { text: p.label }), planCell(p, E)));
-  // with a second GPU to choose from: the place the next clicks send parts to, each with what this plan leaves free there
-  const brush = brushOf();
-  const picker = g2 ? el('div', { class: 'pl-send', role: 'group', 'aria-label': 'Where a click sends a part' },
-    el('span', { class: 'pl-send-h', text: 'Send to' }),
-    ...[['vram', gpuName('gpu'), B.vram], ['vram1', gpuName('gpu1'), B.vram1], ['ram', 'CPU runs it', B.ram]].map(([id, sub, b]) => el('button', {
-      type: 'button', class: `send ${id}`, 'data-place': id, 'aria-pressed': brush === id ? 'true' : 'false',
-      title: `Clicks send parts to ${names[id]}${id === 'ram' ? ', where the CPU runs them' : ` (${S.machine.nodes[id === 'vram' ? 'gpu' : 'gpu1'].label})`}. With this plan: ${b.free >= 0 ? `${fmtBytes(b.free)} free of ${fmtBytes(b.cap)}` : `${fmtBytes(-b.free)} over its ${fmtBytes(b.cap)}`}.`,
-      onclick: () => setBrush(id),
-    }, el('b', { text: names[id] }), el('span', { class: 'sub', text: sub }),
-    el('span', { class: 'mono' + (b.free < 0 ? ' over' : '') }, fmtBytes(Math.abs(b.free)), el('i', { text: b.free >= 0 ? ' free' : ' over' }))))) : null;
-  const how = g2 ? 'Pick a place under "Send to", then click the parts to send there; a second click brings a part back to VRAM 1, and shift-click sends the range between two cells.'
+  const globals = parts.filter((p) => p.layer == null).map((p) => el('div', { class: 'pl-row globals' }, el('span', { text: p.label }), planCell(p, E, B)));
+  // with other GPUs to choose from: the "Send to" list, which says where the next clicks send parts
+  const picker = far.length ? sendPicker(m, B) : null;
+  const how = far.length ? 'Click a part to send it where "Send to" says: Auto picks the place that slows decoding least among those with room, or choose the place yourself. A second click brings a part back to VRAM 1, and shift-click sends the range between two cells.'
     : 'Click a cell to move it, shift-click a second one to move the range between.';
   const layers = el('section', {},
     el('h3', { text: 'Layers' }),
@@ -1418,10 +1498,14 @@ function simulatePlan() {
 function removePlan(id) { removeScenario(id); }
 function planAttachment(m, plan) {
   const B = budget(m, plan, S.machine), E = estimate(m, plan);
+  const held = (where) => Object.keys(plan.place).filter((k) => placeOn(m, plan, k) === where);
+  // the cards after the second that hold something, by place (`vram2`, `vram3`...): `gpu2` stays the second card's list
+  const more = farOf(m).filter((c) => c.k > 1 && B[c.place].used);
   return {
     model: m.id, label: planLabel(m, plan), ctx: plan.ctx, kv: plan.kv, cbuf_mib: Math.round(plan.cbuf / MiB),
     ram: Object.keys(plan.place).filter((k) => plan.place[k] === 'ram'),
-    gpu2: Object.keys(plan.place).filter((k) => placeOn(m, plan, k) === 'vram1'),
+    gpu2: held('vram1'),
+    ...(more.length ? { cards: Object.fromEntries(more.map((c) => [c.place, { gpu: c.k + 1, parts: held(c.place), used_mib: Math.round(B[c.place].used / MiB), cap_mib: Math.round(B[c.place].cap / MiB) }])) } : {}),
     fits: B.fits, vram_used_mib: Math.round(B.vram.used / MiB), vram_cap_mib: Math.round(B.vram.cap / MiB),
     ...(B.vram1 && B.vram1.used ? { vram2_used_mib: Math.round(B.vram1.used / MiB), vram2_cap_mib: Math.round(B.vram1.cap / MiB) } : {}),
     est_tps: { short: +E.short_tps.toFixed(1), deep: +E.deep_tps.toFixed(1) }, flags: flags(m, plan).join(' '),
@@ -1430,7 +1514,8 @@ function planAttachment(m, plan) {
 }
 function planFromAttachment(a) {
   const m = S.models.get(a.model);
-  const place = Object.fromEntries(partsOf(m).map((p) => [p.id, p.fixed || (a.ram.includes(p.id) ? 'ram' : (a.gpu2 || []).includes(p.id) ? 'vram1' : 'vram')]));
+  const card = (id) => (Object.entries(a.cards || {}).find(([, c]) => ((c && c.parts) || []).includes(id)) || [null])[0];
+  const place = Object.fromEntries(partsOf(m).map((p) => [p.id, p.fixed || (a.ram.includes(p.id) ? 'ram' : (a.gpu2 || []).includes(p.id) ? 'vram1' : card(p.id) || 'vram')]));
   return { model: a.model, ctx: a.ctx, kv: a.kv, cbuf: a.cbuf_mib * MiB, place };
 }
 function sendPlan() {
@@ -1557,7 +1642,8 @@ function restoreHidden(kind) {
 
 // A menu's button toggles it: a second click (or Enter) on the button closes it. Buttons carry data-menu, so a
 // button rebuilt while its menu is open (the panel re-renders) still closes it.
-function openMenu(anchor, entries, { align = 'left', wide = false } = {}) {
+// `match` makes the menu as wide as its button (a list of choices that opens under the field showing the choice).
+function openMenu(anchor, entries, { align = 'left', wide = false, match = false } = {}) {
   const key = anchor.dataset.menu || null;
   if (S.menuAnchor && (S.menuAnchor === anchor || (key && S.menuKey === key))) { closeMenu(); return; }
   closeMenu();
@@ -1565,21 +1651,33 @@ function openMenu(anchor, entries, { align = 'left', wide = false } = {}) {
     class: e.current ? 'menu-item current' : 'menu-item', type: 'button', role: 'menuitem', 'aria-current': e.current ? 'true' : null, onclick: () => { closeMenu(); e.run(); },
   }, icon(e.icon), el('span', { class: 'mi' }, el('span', { class: 'ml', text: e.label }), e.hint ? el('span', { class: 'mh', text: e.hint }) : null))));
   menu.addEventListener('keydown', (ev) => {
-    const items = [...menu.querySelectorAll('.menu-item, .item')];
+    const items = [...menu.querySelectorAll('.menu-item, .item, .opt')];
     const i = items.indexOf(document.activeElement);
     if (ev.key === 'ArrowDown') { ev.preventDefault(); items[(i + 1) % items.length].focus(); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    else if (ev.key === 'Home') { ev.preventDefault(); items[0].focus(); }
+    else if (ev.key === 'End') { ev.preventDefault(); items[items.length - 1].focus(); }
     else if (ev.key === 'Tab') closeMenu();
   });
   document.body.append(menu);
   const r = anchor.getBoundingClientRect();
+  if (match) menu.style.width = `${r.width}px`;
   const w = menu.offsetWidth, h = menu.offsetHeight;
   menu.style.left = `${Math.max(8, Math.min(align === 'right' ? r.right - w : r.left, innerWidth - w - 8))}px`;
-  menu.style.top = `${innerHeight - r.bottom - 8 >= h ? r.bottom + 4 : Math.max(8, r.top - h - 4)}px`;
+  // under its button when it fits there, else above it; a list too long for either side takes the larger one and
+  // scrolls, so it never covers the button it belongs to
+  const below = innerHeight - r.bottom - 12, above = r.top - 12;
+  if (h <= below + 4) menu.style.top = `${r.bottom + 4}px`;
+  else if (h <= above) menu.style.top = `${r.top - h - 4}px`;
+  else {
+    const room = Math.max(120, Math.max(below, above));
+    menu.style.maxHeight = `${room}px`;
+    menu.style.top = `${below >= above ? r.bottom + 4 : Math.max(8, r.top - room - 4)}px`;
+  }
   anchor.setAttribute('aria-expanded', 'true');
   S.menuAnchor = anchor;
   S.menuKey = key;
-  (menu.querySelector('[aria-current="true"]') || menu.querySelector('.menu-item, .item')).focus();
+  (menu.querySelector('[aria-current="true"]') || menu.querySelector('.menu-item, .item, .opt')).focus();
   setTimeout(() => document.addEventListener('pointerdown', menuOutside, true), 0);
 }
 function menuOutside(ev) {
