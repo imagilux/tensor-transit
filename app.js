@@ -243,6 +243,7 @@ function selectScenario(id, keepTime = false) {
   S.explainKey = '';
   if (S.scene) S.scene.setScenario(S.P);
   S.timeline.setScenario(S.P);
+  renderCrumbs(); // which memory maps the top bar offers can follow the scenario
   $('scn-title').textContent = scn.title || id;
   try { if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id); } catch { /* sandboxed frames may refuse */ }
   S.lastKey = '';
@@ -503,7 +504,8 @@ function focusLabel(id) {
   const k = (S.machine.gpus || []).indexOf(n.kind === 'vram' ? n.parent : id);
   if (n.kind === 'gpu') return k > 0 ? `GPU ${k + 1}` : 'GPU';
   if (n.kind === 'vram') return k > 0 ? `VRAM ${k + 1}` : 'VRAM';
-  return { cpu: 'CPU', ram: 'RAM' }[n.kind] || n.short || n.label;
+  // a machine with several CPUs names each of them and each memory bank (`short`)
+  return ((n.kind === 'cpu' || n.kind === 'ram') && n.short) || { cpu: 'CPU', ram: 'RAM' }[n.kind] || n.short || n.label;
 }
 const parentFocus = (id) => { const n = S.machine.nodes[id]; return n && n.kind === 'vram' ? n.parent : 'system'; };
 function setFocus(id) {
@@ -527,7 +529,10 @@ function renderCrumbs() {
   if (S.focus === 'system') {
     kids.push(el('span', { class: 'sep', text: '·' }));
     if (N.vram) kids.push(el('button', { type: 'button', onclick: () => setFocus('vram'), text: 'VRAM map' }));
-    for (const gid of otherGpus()) { const mem = N[gid].memory; kids.push(el('button', { type: 'button', onclick: () => setFocus(mem), text: `${focusLabel(mem)} map` })); }
+    // a machine with many cards lists only the maps of those the scenario puts something on (the others open
+    // from their card)
+    const many = otherGpus().length > 2, used = (mem) => !!(S.P && S.P.layouts[mem] && S.P.layouts[mem].regions.length);
+    for (const gid of otherGpus()) { const mem = N[gid].memory; if (!many || used(mem)) kids.push(el('button', { type: 'button', onclick: () => setFocus(mem), text: `${focusLabel(mem)} map` })); }
     kids.push(el('button', { type: 'button', onclick: () => setFocus('ram'), text: 'RAM map' }));
   }
   $('crumbs').replaceChildren(...kids);
@@ -1210,7 +1215,9 @@ function plannerSection() {
   const far = !!(B.vram1 && B.vram1.used > 0);
   const tight = B.fits && (B.vram.free < 256 * MiB || (far && B.vram1.free < 256 * MiB));
   const names = whereNames(m), v1 = names.vram;
-  const gpuName = (id) => S.machine.nodes[id].label.replace(/^(AMD|NVIDIA|Intel)\s+/i, '').replace(/^(Radeon|GeForce|Arc)\s+/i, '');
+  // a card's model, without its vendor or the slot a many-card machine adds to tell its cards apart
+  const gpuName = (id) => S.machine.nodes[id].label.split(' · ')[0].replace(/^(AMD|NVIDIA|Intel)\s+/i, '').replace(/^(Radeon|GeForce|Arc)\s+/i, '');
+  const cards = (S.machine.gpus || []).length;
 
   // controls
   const ctxOpts = CTX_STEPS.filter((c) => c <= (m.dims.context || 131072));
@@ -1246,7 +1253,7 @@ function plannerSection() {
   const head = el('section', {},
     el('h3', { text: 'Placement planner' }),
     el('div', { class: 'pl-head' }, el('h2', { text: m.name }), el('button', { class: 'btn small', type: 'button', onclick: closePlanner, text: 'Close' })),
-    el('p', { style: 'margin:6px 0 10px', text: `Move parts of the model between ${g2 ? "the two GPUs' VRAM and RAM" : 'VRAM and RAM'} and see whether it fits and how fast it should decode. Runtime: ${cal.runtime}.` }),
+    el('p', { style: 'margin:6px 0 10px', text: `Move parts of the model between ${g2 ? `the ${cards > 2 ? 'first ' : ''}two GPUs' VRAM and RAM` : 'VRAM and RAM'} and see whether it fits and how fast it should decode.${g2 && cards > 2 ? ` The planner places a model on two cards at most: the other ${cards - 2} stay idle.` : ''} Runtime: ${cal.runtime}.` }),
     el('div', { class: 'pl-controls' },
       mSel ? el('label', { class: 'wide' }, 'Model', mSel) : null,
       el('label', {}, 'Context', ctxSel),
@@ -1448,10 +1455,12 @@ function icon(name) { const span = document.createElement('span'); span.classNam
 let toastTimer = null;
 function toast(text, undo) {
   const box = $('toast');
-  box.replaceChildren(el('span', { text }), undo ? el('button', {
+  const kids = [el('span', { text })];
+  if (undo) kids.push(el('button', {
     type: 'button', text: 'Undo',
     onclick: async () => { box.hidden = true; clearTimeout(toastTimer); try { await undo(); } catch (err) { console.error(err); toast('Could not undo that.'); } },
-  }) : null);
+  }));
+  box.replaceChildren(...kids); // a null child would be written out as the word "null"
   box.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.hidden = true; }, undo ? 7000 : 4500);

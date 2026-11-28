@@ -194,7 +194,15 @@ export class Scene {
         this.rect('base', n.x, n.y, n.w, n.h, { fill: '--card', stroke: '--line-2' });
         // the title gives way to the card's memory map, if it has one (a chipset or the CPU keeps it when zoomed)
         const mem = n.memory || id;
-        this.label(n.label, n.x - n.w / 2 + 12, n.y + n.h / 2 - 13, 'node', { align: 'l', show: () => this.px(id) > 80 && !(this.maps[mem] && this.mapVisible(mem)) });
+        const free = () => !(this.maps[mem] && this.mapVisible(mem));
+        if (n.fit) {
+          // a machine with many cards: the full name when the card is wide enough for it, else the short one
+          const est = (t) => t.length * 6.8 + 14, full = est(n.label), short = n.short && n.short !== n.label ? est(n.short) - 6 : Infinity;
+          this.label(n.label, n.x - n.w / 2 + 12, n.y + n.h / 2 - 13, 'node', { align: 'l', show: () => this.px(id) >= full && free() });
+          if (short < Infinity) this.label(n.short, n.x - n.w / 2 + 12, n.y + n.h / 2 - 13, 'node', { align: 'l', show: () => this.px(id) < full && this.px(id) >= short && free() });
+        } else {
+          this.label(n.label, n.x - n.w / 2 + 12, n.y + n.h / 2 - 13, 'node', { align: 'l', show: () => this.px(id) > 80 && free() });
+        }
       }
       this.hit(id, n.x, n.y, n.w, n.h, { focus: id, level: 0, label: n.label });
     }
@@ -240,16 +248,33 @@ export class Scene {
     this.add('base', plane);
   }
 
+  // Every CPU of the machine: its core dies, its I/O die and the blocks on that die where each bus leaves it. The
+  // cores that light up with the scenario are the first CPU's (a scenario's `cpu`).
   buildCPU() {
-    const iod = this.nodes.iod;
-    const ccds = Object.entries(this.nodes).filter(([, n]) => n.kind === 'ccd');
-    const at = (px) => () => this.px('cpu') > px;
     this.cores = [];
+    Object.keys(this.nodes).filter((id) => this.nodes[id].kind === 'cpu').forEach((id, ci) => this.buildOneCPU(id, ci));
+  }
+  buildOneCPU(cpuId, ci) {
+    const iodId = this.nodes[cpuId].iod || 'iod', iod = this.nodes[iodId];
+    const ccds = Object.entries(this.nodes).filter(([, n]) => n.kind === 'ccd' && (n.parent || 'cpu') === cpuId);
+    const at = (px) => () => this.px(cpuId) > px;
+    const flat = ccds.some(([, n]) => n.flat);
     let coreNo = 0;
     for (const [cid, ccd] of ccds) {
       this.rect('base', ccd.x, ccd.y, ccd.w, ccd.h, { fill: '--bg', stroke: '--line-2' });
+      this.hit(cid, ccd.x, ccd.y, ccd.w, ccd.h, { focus: cpuId, level: 1, label: ccd.detail });
+      if (ccd.flat) {
+        // a flat die (a server CPU has many): its cores in two rows over a thin L3 band
+        const cols = Math.ceil(ccd.cores / 2), cw = (ccd.w - 12 - 3 * (cols - 1)) / cols, ch = (ccd.h - 17) / 2;
+        for (let i = 0; i < ccd.cores; i++) {
+          const row = Math.floor(i / cols), col = i % cols;
+          const g = this.rect('detail', ccd.x - ccd.w / 2 + 6 + cw / 2 + col * (cw + 3), ccd.y + ccd.h / 2 - 4 - ch / 2 - row * (ch + 3), cw, ch, { fill: '--card', stroke: '--line-2' });
+          if (ci === 0) this.cores.push({ g });
+        }
+        this.rect('detail', ccd.x, ccd.y - ccd.h / 2 + 4.5, ccd.w - 12, 3, { fill: '--line', stroke: null });
+        continue;
+      }
       this.label(`${ccd.label} · ${ccd.cores} cores`, ccd.x, ccd.y + ccd.h / 2 + 9, 'small', { show: at(260) });
-      this.hit(cid, ccd.x, ccd.y, ccd.w, ccd.h, { focus: 'cpu', level: 1, label: ccd.detail });
       // cores in columns on both sides of the L3 (one column a side up to 8 cores, then two, then three)
       const perSide = ccd.cores <= 8 ? 1 : ccd.cores <= 24 ? 2 : 3;
       const rows = Math.ceil(ccd.cores / (2 * perSide)), gap = 6;
@@ -262,38 +287,41 @@ export class Scene {
         const y = y0 - ch / 2 - row * (ch + gap);
         const g = this.rect('detail', x, y, cw, ch, { fill: '--card', stroke: '--line-2' });
         if (ch >= 20) this.rect('detail', x, y - ch / 2 + 7, cw - 8, 7, { fill: '--line', stroke: null });
-        const lab = this.label(`C${coreNo}`, x, y + (ch >= 20 ? 5 : 0), 'small', { show: at(cw >= 30 ? 520 : 900) });
-        this.cores.push({ g, lab });
+        this.label(`C${coreNo}`, x, y + (ch >= 20 ? 5 : 0), 'small', { show: at(cw >= 30 ? 520 : 900) });
+        if (ci === 0) this.cores.push({ g });
         coreNo++;
       }
       this.rect('detail', ccd.x, ccd.y - 2, 18, ccd.h - 24, { fill: '--line', stroke: null });
       if (ccd.l3_mb) this.label(`L3 ${ccd.l3_mb} MB`, ccd.x, ccd.y - 2, 'small', { show: at(640) });
     }
     this.rect('base', iod.x, iod.y, iod.w, iod.h, { fill: '--bg', stroke: '--line-2' });
-    this.label(iod.label, iod.x, iod.y + iod.h / 2 + 9, 'small', { show: at(260) });
-    this.hit('iod', iod.x, iod.y, iod.w, iod.h, { focus: 'cpu', level: 1, label: iod.detail });
+    // the die's name: above it, or inside it where memory lines leave its whole top edge
+    this.label(iod.label, iod.x, flat ? iod.y + 26 : iod.y + iod.h / 2 + 9, 'small', { show: at(260) });
+    this.hit(iodId, iod.x, iod.y, iod.w, iod.h, { focus: cpuId, level: 1, label: iod.detail });
     // I/O die blocks, each where its bus leaves the die: a memory controller per channel, the GPU ports, the iGPU,
     // the chipset uplinks and the ports of devices on the CPU's own lanes
     const top = iod.y + iod.h / 2, bottom = iod.y - iod.h / 2, right = iod.x + iod.w / 2;
     const blocks = [];
-    const umcW = Math.min(34, (iod.w - 40) / Math.max(1, this.m.ddr.length - 1) - 4);
-    for (const id of this.m.ddr) { const l = this.links[id]; blocks.push([`UMC ${l.label.split(' ').pop()}`, l.path[0][0], top - 17, umcW, 18]); }
+    const ddr = this.m.links.filter((l) => l.kind === 'ddr' && l.a === iodId);
+    const umcW = Math.min(34, (iod.w - 40) / Math.max(1, ddr.length - 1) - 4);
+    for (const l of ddr) blocks.push([`UMC ${l.label.split(' ').pop()}`, l.path[0][0], top - 17, umcW, 18]);
     for (const gid of this.m.gpus || []) {
       const l = this.links[`pcie-${gid}`];
-      if (l) blocks.push([`PCIe ×${l.lanes || 16}`, right - 18, l.path[0][1], 26, gid === 'gpu' ? 40 : 30]);
+      if (l && l.a === iodId) blocks.push([`PCIe ×${l.lanes || 16}`, right - 18, l.path[0][1], 26, gid === 'gpu' ? 40 : 30]);
     }
     if (iod.igpu) blocks.push([iod.igpu, iod.x - 13, iod.y, 62, 30]);
     // ports of what hangs off the die without being memory or a GPU: on the edge their line leaves from (the
     // bottom one, or the top one for a drive drawn beside the CPU)
-    const ports = this.m.links.filter((l) => l.a === 'iod' && l.b !== 'ram' && !(this.nodes[l.b] && this.nodes[l.b].kind === 'gpu'));
+    const ports = this.m.links.filter((l) => l.a === iodId && this.nodes[l.b] && !['ram', 'gpu', 'iod'].includes(this.nodes[l.b].kind));
     const onTop = (l) => l.path[0][1] > iod.y;
     for (const edge of [ports.filter((l) => !onTop(l)), ports.filter(onTop)]) {
       const xs = edge.map((l) => l.path[0][0]).sort((a, b) => a - b);
       for (const l of edge) {
         const x = l.path[0][0], i = xs.indexOf(x), up = onTop(l);
         const room = Math.min(i > 0 ? x - xs[i - 1] : 99, i < xs.length - 1 ? xs[i + 1] - x : 99, up ? 30 : 99);
-        const dev = this.nodes[l.b], w = Math.min(dev.kind === 'chipset' ? 26 : 30, room - 6);
-        const name = dev.kind === 'chipset' ? `×${l.lanes || 4}` : `×${l.lanes || 4} ${dev.kind === 'slot' ? 'M.2' : 'NVMe'}`;
+        const dev = this.nodes[l.b], hub = dev.kind === 'chipset' || dev.kind === 'switch';
+        const w = Math.min(hub ? 26 : 30, room - 6);
+        const name = hub ? `×${l.lanes || 4}` : `×${l.lanes || 4} ${dev.kind === 'slot' ? 'M.2' : 'NVMe'}`;
         blocks.push([w >= 24 ? name : `×${l.lanes || 4}`, x, up ? top - 13 : bottom + 13, w, 16]);
       }
     }
@@ -301,23 +329,37 @@ export class Scene {
       this.rect('detail', x, y, w, h, { fill: '--card', stroke: '--line-2' });
       if (w >= 14) this.label(name, x, y, 'small', { show: at(560) });
     }
-    const fab = this.links.if;
+    const fab = !flat && this.links.if;
     if (fab) this.label('fabric', Math.trunc((fab.path[0][0] + fab.path[1][0]) / 2), iod.y + 14, 'small', { show: at(600) });
   }
 
   buildRAM() {
-    const n = this.nodes.ram;
     this.dimms = [];
+    for (const [id, n] of Object.entries(this.nodes)) if (n.kind === 'ram') this.buildBank(id, n);
+  }
+  buildBank(id, n) {
     const dw = n.w - 30, top = n.y + n.h / 2;
-    n.rows.forEach((name, k) => {
-      const y = top - 34 - 30 * k;
-      const g = this.rect('base', n.x, y, dw, 20, { fill: '--bg', stroke: '--line-2' });
-      for (let c = 0; c < 8; c++) this.rect('base', n.x - dw / 2 + 22 + (c * 37 * dw) / 300, y, 26, 12, { fill: '--line', stroke: null });
-      this.dimms.push(g);
-      this.label(name, n.x + n.w / 2 - 70, y + 16, 'small', { show: () => this.px('ram') > 380 && !this.mapVisible('ram') });
-    });
-    this.makeBar('ram', n.x, n.y - n.h / 2 + 16, n.w - 30, 8);
-    this.makeMap('ram', n.x, n.y - 6, n.w - 24, n.h - 40);
+    if (n.sticks) {
+      // a server's bank: one upright stick per DIMM, each over its channel's line
+      const pitch = 34, sh = n.h - 66, k0 = (n.rows.length - 1) / 2;
+      n.rows.forEach((name, k) => {
+        const x = n.x + (k - k0) * pitch;
+        const g = this.rect('base', x, n.y - 3, 22, sh, { fill: '--bg', stroke: '--line-2' });
+        for (let c = 0; c < 4; c++) this.rect('base', x, n.y - 3 + (1.5 - c) * ((sh - 22) / 4), 14, (sh - 22) / 4 - 5, { fill: '--line', stroke: null });
+        this.dimms.push(g);
+      });
+      this.label(`${n.rows.length} × ${n.rows[0]}`, n.x + n.w / 2 - 12, top - 13, 'small', { align: 'r', show: () => this.px(id) > 300 && !this.mapVisible(id) });
+    } else {
+      n.rows.forEach((name, k) => {
+        const y = top - 34 - 30 * k;
+        const g = this.rect('base', n.x, y, dw, 20, { fill: '--bg', stroke: '--line-2' });
+        for (let c = 0; c < 8; c++) this.rect('base', n.x - dw / 2 + 22 + (c * 37 * dw) / 300, y, 26, 12, { fill: '--line', stroke: null });
+        this.dimms.push(g);
+        this.label(name, n.x + n.w / 2 - 70, y + 16, 'small', { show: () => this.px(id) > 380 && !this.mapVisible(id) });
+      });
+    }
+    this.makeBar(id, n.x, n.y - n.h / 2 + 16, n.w - 30, 8);
+    this.makeMap(id, n.x, n.y - 6, n.w - 24, n.h - 40);
   }
 
   buildGPU(gid, k) {
@@ -400,7 +442,7 @@ export class Scene {
 
   buildChipsets() {
     for (const [id, n] of Object.entries(this.nodes)) {
-      if (n.kind !== 'chipset') continue;
+      if (n.kind !== 'chipset' && n.kind !== 'switch') continue;
       for (let i = 0; i < 6; i++) this.rect('detail', n.x - 80 + i * 32, n.y - 12, 22, 9, { fill: '--line', stroke: null });
       if (n.extras) this.label(n.extras, n.x, n.y - 22, 'small', { show: () => this.px(id) > 320 });
     }
@@ -439,6 +481,8 @@ export class Scene {
       const glow = this.strip('links', l.path, l.w * 2.6, token, 0.0);
       this.glows[l.id] = glow;
       this.paths[l.id] = [measure(l.path)];
+      this.hits.push({ id: 'link:' + l.id, link: l.id, path: l.path, w: l.w, level: 3, label: l.label });
+      if (l.nolabel) continue; // one of a bundle: its neighbour carries the caption
       // label at the middle of the longest segment
       let best = 0, mid = l.path[0];
       for (let i = 0; i < l.path.length - 1; i++) {
@@ -452,10 +496,9 @@ export class Scene {
       const inside = l.labelFocus;
       // bus labels give way to the RAM and VRAM maps
       const isMap = (f) => this.nodes[f] && (this.nodes[f].kind === 'vram' || this.nodes[f].kind === 'ram');
-      const lab = this.label(`${l.label} · ${l.gbps >= 10 ? l.gbps.toFixed(0) : l.gbps.toFixed(1)} GB/s`, at[0], at[1], 'link',
-        { align: at[2] || 'c', show: () => (inside ? this.focus === inside : this.view.zoom > 0.45 && !isMap(this.focus)) });
+      const lab = this.label(l.labelText || `${l.label} · ${l.gbps >= 10 ? l.gbps.toFixed(0) : l.gbps.toFixed(1)} GB/s`, at[0], at[1], 'link',
+        { align: at[2] || 'c', show: () => (inside ? this.focus === inside : this.view.zoom > (l.labelZoom || 0.45) && !isMap(this.focus)) });
       this.dyn[l.id] = lab;
-      this.hits.push({ id: 'link:' + l.id, link: l.id, path: l.path, w: l.w, level: 3, label: l.label });
     }
   }
 
@@ -638,7 +681,7 @@ export class Scene {
       if (g) g.material.opacity = fx.glow < 0.005 ? 0 : fx.glow;
       const lab = this.dyn[id];
       if (lab) {
-        const base = `${l.label} · ${l.gbps >= 10 ? l.gbps.toFixed(0) : l.gbps.toFixed(1)} GB/s`;
+        const base = l.labelText || `${l.label} · ${l.gbps >= 10 ? l.gbps.toFixed(0) : l.gbps.toFixed(1)} GB/s`;
         const text = rate > 0 ? `${base} · now ${fmtRate(rate)}` : base;
         // the rate label changes at most twice a second, so it stays readable at fast playback
         if (lab.el.textContent !== text) {
@@ -793,7 +836,7 @@ export class Scene {
       // keep their pixel size, so their extent in map units follows the zoom the cards alone would get)
       const zoom = Math.min((this.W * 0.9) / (x1 - x0 + 40), (Math.max(80, this.H - 128) * 0.94) / (y1 - y0 + 40));
       for (const l of this.m.links) {
-        if (!l.labelAt || l.labelFocus) continue;
+        if (!l.labelAt || l.labelFocus || l.labelZoom || l.nolabel) continue;
         const w = ((l.label.length + 10) * 6.2 + 8) / zoom, [lx, , al] = l.labelAt;
         const left = al === 'r' ? lx - w : al === 'c' ? lx - w / 2 : lx;
         x0 = Math.min(x0, left - 4); x1 = Math.max(x1, left + w + 4);
@@ -803,8 +846,9 @@ export class Scene {
     const key = this.nodes[id] && this.nodes[id].kind === 'vram' ? this.nodes[id].parent : id;
     const n = this.nodes[key];
     if (!n) return this.focusRect('system');
-    if (n.kind === 'chipset') {
-      // a chipset with what hangs off it: the chip above or below it in the chain, and its drives and slots
+    if (n.kind === 'chipset' || n.kind === 'switch') {
+      // a chipset or a PCIe switch with what hangs off it: the chip above or below it in the chain, its cards,
+      // drives and slots
       const near = [n];
       for (const l of this.m.links) {
         const other = l.a === key ? l.b : l.b === key ? l.a : null, o = other && this.nodes[other];

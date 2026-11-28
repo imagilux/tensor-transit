@@ -1,0 +1,215 @@
+{
+ "schema": "tensor-transit/machine/2",
+ "id": "server",
+ "name": "Server",
+ "summary": "2 × EPYC 9965 · 8 × RTX PRO 6000 · 2.3 TB DDR5",
+ "board": "Dell PowerEdge XE7745",
+ "note": "A Dell PowerEdge XE7745 as Dell sells it, described on 2026-11-28 from Dell's Installation and Service Manual, AMD's launch figures and NVIDIA's product brief: nothing here is measured on such a machine. It is a 4U air-cooled chassis in two zones: a 1U zone with the two processors and their 24 DIMMs, above a 3U zone whose PCIe base board carries four PCIe switches, the eight double-wide GPU slots, eight slots for network cards and the eight E3.S drive bays. Eight 3,200 W Titanium power supplies feed it, two for the processor zone and six for the GPU zone. A scenario's CPU and RAM are the first socket and its memory: data for a card behind the other socket's switches crosses the link between the sockets. 'spec' = vendor or reference figure, 'assumed' = not confirmed.",
+ "cpus": [
+  {
+   "id": "cpu",
+   "label": "EPYC 9965 · CPU 0",
+   "short": "CPU 0",
+   "specs": [
+    ["Cores", "192 Zen 5c cores, 384 threads", "spec"],
+    ["Clocks", "2.25 GHz base, 3.7 GHz boost", "spec"],
+    ["Caches", "L3 384 MB in all", "spec"],
+    ["Dies", "12 CCDs of 16 cores + 1 I/O die", "spec"],
+    ["Memory", "12 DDR5 channels, one DIMM each", "spec"],
+    ["PCIe", "PCIe 5.0, 160 lanes for devices in a two-socket system. Here each socket feeds two PCIe switches over 32 lanes each; socket 0 also carries the OCP network slot (×8) and the boot module (×4)", "spec"],
+    ["TDP", "500 W, socket SP5", "spec"]
+   ],
+   "ccd": {
+    "count": 12,
+    "label": "CCD",
+    "cores": 16,
+    "l3_mb": 32,
+    "detail": "CCD: 16 Zen 5c cores, 32 MB L3 (384 MB over 12 dies)"
+   },
+   "iod": {
+    "label": "I/O die",
+    "detail": "I/O die: 12 memory controllers, PCIe 5.0 root ports and the links to the other socket"
+   },
+   "fabric": {
+    "label": "Infinity Fabric",
+    "gbps": 64.0,
+    "conf": "assumed",
+    "note": "AMD does not publish a per-die figure for this part: drawn with the desktop part's typical one"
+   },
+   "ram": {
+    "label": "DDR5 · 1.15 TB",
+    "type": "DDR5",
+    "bytes": 1236950581248,
+    "dimm": "96 GB RDIMM",
+    "channels": 12,
+    "channel": {
+     "gbps": 51.2,
+     "conf": "spec",
+     "note": "6,400 MT/s × 8 bytes; Dell notes that the processor may lower the rated speed"
+    },
+    "read_gbps": 317.0,
+    "read_conf": "spec",
+    "specs": [
+     ["Installed", "12 × 96 GB dual-rank RDIMM on this socket: 24 × 96 GB = 2,304 GB in the machine, one of the populations in Dell's manual", "spec"],
+     ["Channels", "12 (A to L), one DIMM per channel", "spec"],
+     ["Speed", "DDR5-6400 rated, 51.2 GB/s per channel on paper (614 GB/s for the socket)", "spec"],
+     ["Effective read", "≈ 317 GB/s per socket: half of the 634 GB/s STREAM Triad that StorageReview measured on two EPYC 9965 with 24 channels of DDR5-6400 in a Dell R7725, not on this machine", "spec"]
+    ]
+   }
+  },
+  {
+   "id": "cpu1",
+   "like": "cpu",
+   "label": "EPYC 9965 · CPU 1",
+   "short": "CPU 1"
+  }
+ ],
+ "interconnect": {
+  "label": "xGMI ×3",
+  "gbps": 192.0,
+  "conf": "assumed",
+  "note": "Three ×16 socket links at 32 Gb/s per lane, 64 GB/s each before overhead. The count is deduced: it is the one that leaves 160 PCIe lanes to a two-socket EPYC 9005 system, and this chassis uses 140 of them"
+ },
+ "switches": [
+  {
+   "id": "sw1",
+   "label": "PCIe switch 1",
+   "short": "Switch 1",
+   "on": "cpu",
+   "uplink": {"label": "PCIe 5.0 2 × ×16", "gen": 5, "lanes": 32, "conf": "spec", "note": "two ×16 cable links from the processor board to the PCIe base board"},
+   "extras": "also: NIC slots 8 and 9",
+   "specs": [
+    ["Role", "one of the four PCIe 5.0 switches on the PCIe base board, the board of the 3U GPU zone", "spec"],
+    ["Uplink", "two ×16 links to CPU 0, 126 GB/s together", "spec"],
+    ["Behind it", "GPU slots 21 and 25, network slots 8 and 9 and two of the eight E3.S bays", "assumed"],
+    ["Pairing", "Dell's manual gives the processor of every slot; which switch a slot hangs off follows the sibling XE7740 (StorageReview), whose order Dell's slot priority matches", "assumed"],
+    ["Between switches", "the switches are not linked to each other: traffic from one to another goes up through a processor", "assumed"]
+   ]
+  },
+  {
+   "id": "sw2",
+   "like": "sw1",
+   "label": "PCIe switch 2",
+   "short": "Switch 2",
+   "extras": "also: NIC slots 6 and 7",
+   "specs": [
+    ["Role", "one of the four PCIe 5.0 switches on the PCIe base board, the board of the 3U GPU zone", "spec"],
+    ["Uplink", "two ×16 links to CPU 0, 126 GB/s together", "spec"],
+    ["Behind it", "GPU slots 23 and 27, network slots 6 and 7 and two of the eight E3.S bays", "assumed"]
+   ]
+  },
+  {
+   "id": "sw3",
+   "like": "sw1",
+   "label": "PCIe switch 3",
+   "short": "Switch 3",
+   "on": "cpu1",
+   "extras": "also: NIC slots 3 and 4",
+   "specs": [
+    ["Role", "one of the four PCIe 5.0 switches on the PCIe base board, the board of the 3U GPU zone", "spec"],
+    ["Uplink", "two ×16 links to CPU 1, 126 GB/s together", "spec"],
+    ["Behind it", "GPU slots 29 and 33, network slots 3 and 4 and two of the eight E3.S bays", "assumed"]
+   ]
+  },
+  {
+   "id": "sw4",
+   "like": "sw1",
+   "label": "PCIe switch 4",
+   "short": "Switch 4",
+   "on": "cpu1",
+   "extras": "also: NIC slots 1 and 2",
+   "specs": [
+    ["Role", "one of the four PCIe 5.0 switches on the PCIe base board, the board of the 3U GPU zone", "spec"],
+    ["Uplink", "two ×16 links to CPU 1, 126 GB/s together", "spec"],
+    ["Behind it", "GPU slots 31 and 35, network slots 1 and 2 and two of the eight E3.S bays", "assumed"]
+   ]
+  }
+ ],
+ "gpus": [
+  {
+   "id": "gpu",
+   "on": "sw1",
+   "slot": 21,
+   "slot_conf": "assumed",
+   "label": "RTX PRO 6000 · slot 21",
+   "specs": [
+    ["Card", "NVIDIA RTX PRO 6000 Blackwell Server Edition: passive, dual-slot, 10.5 in long, cooled by the chassis fans", "spec"],
+    ["Chip", "GB202, Blackwell", "spec"],
+    ["Compute", "24,064 CUDA cores (188 SMs), 752 tensor cores, 188 RT cores", "spec"],
+    ["Clocks", "1,852 MHz base, 2,430 MHz boost", "spec"],
+    ["Throughput", "120 TFLOPS FP32, 4 PFLOPS peak in FP4", "spec"],
+    ["Power", "600 W at most (a 450 W mode exists)", "spec"],
+    ["Host link", "PCIe 5.0 ×16 from its PCIe switch; up to four MIG instances, 48 virtual functions, no NVLink", "spec"]
+   ],
+   "die": {
+    "label": "GB202",
+    "units": 188,
+    "unit": "SM",
+    "groups": 12,
+    "group_label": "GPC",
+    "fp32_tflops": 120,
+    "detail": "GB202: 188 streaming multiprocessors, 24,064 CUDA cores",
+    "note": "188 of the die's 192 SMs are enabled; drawn as 12 clusters of 16, a grouping NVIDIA does not publish"
+   },
+   "memory": {
+    "label": "GDDR7 · 96 GB",
+    "type": "GDDR7",
+    "bytes": 103079215104,
+    "chips": 32,
+    "chip_label": "GDDR7 · 3 GB",
+    "chip_detail": "3 GB, one of 16 on each side of the board",
+    "specs": [
+     ["Capacity", "96 GB GDDR7 with error correction", "spec"],
+     ["Bus", "512-bit, 1,597 GB/s peak (memory clock 12,481 MHz)", "spec"],
+     ["Chips", "32 × 3 GB, 16 on each side of the board, as counted in a teardown of the workstation edition", "spec"]
+    ],
+    "link": {"label": "GDDR7 512-bit", "gbps": 1597.0, "conf": "spec"}
+   },
+   "link": {"label": "PCIe 5.0 ×16", "gen": 5, "lanes": 16, "gbps": 63.0, "conf": "spec"}
+  },
+  {"id": "gpu1", "like": "gpu", "on": "sw2", "slot": 23, "label": "RTX PRO 6000 · slot 23"},
+  {"id": "gpu2", "like": "gpu", "on": "sw1", "slot": 25, "label": "RTX PRO 6000 · slot 25"},
+  {"id": "gpu3", "like": "gpu", "on": "sw2", "slot": 27, "label": "RTX PRO 6000 · slot 27"},
+  {"id": "gpu4", "like": "gpu", "on": "sw3", "slot": 29, "label": "RTX PRO 6000 · slot 29"},
+  {"id": "gpu5", "like": "gpu", "on": "sw4", "slot": 31, "label": "RTX PRO 6000 · slot 31"},
+  {"id": "gpu6", "like": "gpu", "on": "sw3", "slot": 33, "label": "RTX PRO 6000 · slot 33"},
+  {"id": "gpu7", "like": "gpu", "on": "sw4", "slot": 35, "label": "RTX PRO 6000 · slot 35"}
+ ],
+ "storage": [
+  {
+   "id": "boss",
+   "label": "BOSS-N1 · 960 GB",
+   "short": "BOSS-N1",
+   "bytes": 960000000000,
+   "on": "cpu",
+   "specs": [
+    ["Module", "Dell BOSS-N1 DC-MHS boot module in slot 41, at the front of the chassis", "spec"],
+    ["Drives", "2 × 960 GB M.2 NVMe (22 × 80 mm, read-intensive) mirrored by the module's hardware RAID 1: 960 GB usable", "spec"],
+    ["Link", "PCIe 3.0 ×4 to CPU 0 (3.9 GB/s); each M.2 drive on PCIe 3.0 ×2 behind the controller", "spec"],
+    ["Holds", "the operating system: Dell recommends it as a boot device only", "spec"]
+   ],
+   "link": {"label": "PCIe 3.0 ×4", "gen": 3, "lanes": 4, "conf": "spec"}
+  },
+  {
+   "id": "nvme0",
+   "label": "E3.S NVMe · 3.84 TB",
+   "short": "E3.S 0",
+   "bytes": 3840000000000,
+   "on": "sw1",
+   "models": true,
+   "specs": [
+    ["Drive", "Dell 3.84 TB read-intensive NVMe, EDSFF E3.S, hot-swappable from the front", "spec"],
+    ["Link", "PCIe 5.0 ×4 (15.8 GB/s) from the PCIe switch its backplane is cabled to: no RAID controller in between", "spec"],
+    ["Cold read", "not published by Dell for this part; the map uses half the link (7.9 GB/s), about what the workstation's drive reaches. Drives of this class are rated near 14 GB/s", "assumed"]
+   ],
+   "link": {"label": "PCIe 5.0 ×4", "gen": 5, "lanes": 4, "conf": "spec"}
+  },
+  {"id": "nvme1", "like": "nvme0", "short": "E3.S 1", "models": false},
+  {"id": "nvme2", "like": "nvme0", "short": "E3.S 2", "models": false, "on": "sw2"},
+  {"id": "nvme3", "like": "nvme0", "short": "E3.S 3", "models": false, "on": "sw2"},
+  {"id": "nvme4", "like": "nvme0", "short": "E3.S 4", "models": false, "on": "sw3"},
+  {"id": "nvme5", "like": "nvme0", "short": "E3.S 5", "models": false, "on": "sw3"},
+  {"id": "nvme6", "like": "nvme0", "short": "E3.S 6", "models": false, "on": "sw4"},
+  {"id": "nvme7", "like": "nvme0", "short": "E3.S 7", "models": false, "on": "sw4"}
+ ]
+}

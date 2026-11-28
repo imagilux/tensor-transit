@@ -1,1 +1,1 @@
-{"machines": ["workstation.json"], "models": ["gemma-4-12b-w4a16.json", "inkling-2-mini-iq4nl.json"], "scenarios": ["inkling-lifecycle.json", "inkling-lifecycle-warm.json", "inkling-decode-token.json", "gemma-decode-token.json"]}
+{"machines": ["workstation.json", "server.json"], "models": ["gemma-4-12b-w4a16.json", "inkling-2-mini-iq4nl.json"], "scenarios": ["inkling-lifecycle.json", "inkling-lifecycle-warm.json", "inkling-decode-token.json", "gemma-decode-token.json"]}

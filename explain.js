@@ -49,8 +49,13 @@ export function explainStep(e, P, model, machine) {
       if (/vision/i.test(label)) return `Reading the vision projector file (${bytes}), the part that turns images into tokens the model can read.`;
       const file = m.file ? fmtBytes(m.file.bytes) : 'the whole file';
       const name = drive ? `the ${drive.short || drive.label} drive` : 'the NVMe drive';
-      const ups = machine ? (machine.routes[`${e.src}>ram`] || []).filter((h) => (machine.chipsets || []).some((c) => h === `pcie-${c}`)).length : 0;
-      const where = ups === 0 ? "The drive is on the CPU's own PCIe lanes" : ups === 1 ? 'The drive sits behind the chipset' : ups === 2 ? 'The drive sits behind both chipset chips' : `The drive sits behind ${ups} chipset chips`;
+      const route = machine ? machine.routes[`${e.src}>ram`] || [] : [];
+      const ups = route.filter((h) => (machine.chipsets || []).some((c) => h === `pcie-${c}`)).length;
+      // a server's drive sits behind a PCIe switch, and behind the other processor's switch its data also crosses
+      // the link between the sockets
+      const sw = route.some((h) => (machine.switches || []).some((c) => h === `pcie-${c}`)), far = route.some((h) => /^xgmi/.test(h));
+      const where = sw ? `The drive sits behind a PCIe switch${far ? " of the other processor, so its data also crosses the link between the sockets," : ''}`
+        : ups === 0 ? "The drive is on the CPU's own PCIe lanes" : ups === 1 ? 'The drive sits behind the chipset' : ups === 2 ? 'The drive sits behind both chipset chips' : `The drive sits behind ${ups} chipset chips`;
       const rate = e.d > 0 && e.bytes ? (e.bytes / e.d / 1e9).toFixed(1) : '?';
       const how = drive && drive.read_gbps ? drive.read_conf || 'as given' : 'an estimate: half its link';
       // how much of the load the drive reads take: most of it on a slow drive, a part of it on a fast one

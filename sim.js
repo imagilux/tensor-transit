@@ -7,6 +7,7 @@
 export function fmtBytes(b) {
   if (b == null) return '';
   const a = Math.abs(b);
+  if (a >= 2 ** 40) return (b / 2 ** 40).toFixed(2) + ' TiB'; // a server's memory and drives
   if (a >= 2 ** 30) return (b / 2 ** 30).toFixed(a >= 10 * 2 ** 30 ? 1 : 2) + ' GiB';
   if (a >= 2 ** 20) return (b / 2 ** 20).toFixed(a >= 100 * 2 ** 20 ? 0 : 1) + ' MiB';
   if (a >= 2 ** 10) return (b / 2 ** 10).toFixed(1) + ' KiB';

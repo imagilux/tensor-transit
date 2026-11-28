@@ -13,8 +13,10 @@ Watch a local LLM run on real hardware: weights, KV cache and activations moving
 - **Plan placement.** Send each layer's attention and experts to the first GPU's VRAM, a second GPU's or RAM, and
   see at once whether it fits, how fast it should decode, and the `llama-server` or `vllm serve` flags for it; then
   simulate the plan.
-- **Other machines and models.** Switch machines from the top right, or import a machine description. Read a GGUF
-  model's shape from its header, in the browser (nothing is uploaded).
+- **Other machines and models.** Switch machines from the top right: a second bundled one is a Dell PowerEdge
+  XE7745 server (two EPYC 9965, eight RTX PRO 6000 cards behind four PCIe switches), described from the vendors'
+  documents with nothing measured. Or import a machine description. Read a GGUF model's shape from its header, in
+  the browser (nothing is uploaded).
 
 Timings come from measurements on the bundled machine: a Ryzen 7 7700X with 64 GB of DDR5, an RX 9070 XT and an
 RX 6600, loading models from an NVMe drive on the CPU's own PCIe 5.0 lanes. It runs Inkling 2 Mini with llama.cpp

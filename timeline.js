@@ -28,15 +28,23 @@ export class Timeline {
   // One lane per bus group and processor of the machine shown (a machine without a chipset has no chipset lane).
   // A machine with more than the usual eight lanes (a second GPU adds three) gets a taller rail, 12 px a lane, so
   // the bars keep their height; the canvas is resized by its observer, once, when the machine changes.
+  // A machine with many cards marks the lanes of all but the first as optional: those show only for a scenario
+  // that puts something on them.
   setLanes(lanes) {
-    this.lanes = lanes;
-    const extra = `${Math.max(0, lanes.length - 8) * 12}px`;
+    this.all = lanes;
+    this.pickLanes();
+  }
+  pickLanes() {
+    const P = this.P, used = (id) => !!(P && P.events.some((e) => e.lanes && e.lanes.includes(id)));
+    this.lanes = (this.all || []).filter((l) => !l.optional || used(l.id));
+    const extra = `${Math.max(0, this.lanes.length - 8) * 12}px`;
     if (this.c.style.getPropertyValue('--tl-extra') !== extra) this.c.style.setProperty('--tl-extra', extra);
     this.dirty = true;
   }
 
   setScenario(P) {
     this.P = P;
+    this.pickLanes();
     this.band = P && P.phases && P.phases.length ? 15 : 0; // phase strip height
     this.top = 20 + this.band;
     this.fit();
