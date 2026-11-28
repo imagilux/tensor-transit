@@ -110,13 +110,24 @@ function gpu2Of(cal, machine = MACHINE) {
   return cal.runtime === 'llama.cpp' && cal.gpu2 && (!machine || (machine.nodes && machine.nodes.vram1)) ? cal.gpu2 : null;
 }
 export function hasGpu2(model, machine = MACHINE) { return !!gpu2Of(calFor(model), machine); }
-// What may go there: expert (or MLP) layers and a vision encoder kept in its own file. Attention stays with the KV
-// cache on the first GPU.
+// What may go there: whatever llama.cpp sends to a device by tensor name (--override-tensor): expert or MLP layers,
+// attention weights and the output head, plus a vision encoder kept in its own file (--mmproj-device). The KV cache
+// stays on the first GPU whatever moves, so a layer whose attention weights sit on the second GPU still attends on
+// the first. A tied embedding table stays put: it is the lookup table too.
 export function canGpu2(model, p) {
   if (p.fixed) return false;
   if (p.kind === 'vision') return !!(model.vision && model.vision.separate_file);
-  return p.kind === 'exp' || p.kind === 'ffn';
+  if (p.kind === 'head') return p.id === 'head';
+  return p.kind === 'exp' || p.kind === 'ffn' || p.kind === 'attn';
 }
+// The second card's host link at the 80 % used for copies, in bytes per second.
+function bus2Of(machine = MACHINE) {
+  const l = machine && machine.links ? machine.links.find((x) => x.id === 'pcie-gpu1') : null;
+  return (l ? l.gbps : REF.pcie2_gbps) * 0.8e9;
+}
+// One round trip of `n` token states between the two cards, in seconds: the fixed cost fitted on decode (two
+// copies through host memory, two syncs) plus the states over the second card's link, both ways.
+const tripS = (g2, n, hidden, bus2) => g2.pass_ms / 1000 + (2 * n * hidden) / bus2;
 // Where a plan puts a part on the machine in use: 'vram1' means the second GPU, and falls back to the first on a
 // machine without one (a plan made on another machine).
 const placeOf = (plan, id, g2) => { const w = plan.place[id]; return w === 'vram1' && !g2 ? 'vram' : w; };
@@ -263,6 +274,8 @@ export function budget(model, plan, machine) {
   if (g2) {
     add(vram1, 'Experts', 'weights.experts', sum('vram1', 'exp'));
     add(vram1, 'MLP', 'weights.ffn', sum('vram1', 'ffn'));
+    add(vram1, 'Attention', 'weights.attn', sum('vram1', 'attn'));
+    add(vram1, 'Output head', 'weights.head', sum('vram1', 'head'));
     const vis = sum('vram1', 'vision');
     add(vram1, 'Vision encoder and its buffers', 'vision', vis ? vis + g2.vision_bytes : 0);
     if (vram1.length) add(vram1, 'Compute buffers + runtime', 'compute', g2.cbuf_bytes);
@@ -316,12 +329,14 @@ export function prefillSeconds(model, plan, prompt, depth0 = 0) {
   const cal = calFor(model);
   const F = cal.prefill;
   if (!F) return null;
-  const { aC, stream, far, g2 } = prefillParts(model, plan, cal);
+  const { aC, stream, far, farAttn, attnTrips, g2 } = prefillParts(model, plan, cal);
   const kvScale = (KV_BPV[plan.kv] || 1) / (KV_BPV[cal.ctx_kv] || 1);
+  const hidden = model.dims.hidden * 4, bus2 = bus2Of();
   let ms = 0;
   for (let s = depth0; s < depth0 + prompt; s += F.ubatch) {
     const n = Math.min(F.ubatch, depth0 + prompt - s);
     ms += n * aC + (stream / F.stream_bw) * 1000 + (far ? (far / g2.batch_bw) * 1000 : 0) + (F.b_ms * kvScale * n * (2 * s + n - 1)) / 2;
+    if (attnTrips) ms += (farAttn / g2.batch_bw) * 1000 + attnTrips * tripS(g2, n, hidden, bus2) * 1000;
   }
   return ms / 1000;
 }
@@ -334,7 +349,11 @@ function prefillParts(model, plan, cal) {
   const stream = parts.filter((p) => ['attn', 'exp', 'ffn'].includes(p.kind) && !p.fixed && placeOf(plan, p.id, g2) === 'ram').reduce((a, p) => a + p.bytes * p.passes, 0);
   // a batch pass on the second GPU reads the layer's experts from its slower memory and computes them there
   const far = parts.filter((p) => ['exp', 'ffn'].includes(p.kind) && placeOf(plan, p.id, g2) === 'vram1').reduce((a, p) => a + p.bytes * p.passes, 0);
-  return { aC: F.a_ms - ((ref / F.stream_bw) * 1000) / F.ubatch, stream, far, g2 };
+  // attention weights on the second GPU (modelled, not measured): their bytes at the same batch rate, and two
+  // round trips of the whole batch per pass (out for Q, K and V, back to attend, out again for the output projection)
+  const attn2 = parts.filter((p) => p.kind === 'attn' && placeOf(plan, p.id, g2) === 'vram1');
+  const farAttn = attn2.reduce((a, p) => a + p.bytes * p.passes, 0), attnTrips = 2 * attn2.reduce((a, p) => a + p.passes, 0);
+  return { aC: F.a_ms - ((ref / F.stream_bw) * 1000) / F.ubatch, stream, far, farAttn, attnTrips, g2 };
 }
 
 // Decode time per token (ms) at short context and with the context filled.
@@ -359,6 +378,12 @@ export function estimate(model, plan) {
         const trips = p.kind === 'attn' ? 2 : 1;
         ms += Math.max(1, p.passes) * (trips * cal.cpu_pass_ms + (p.bytes / cal.ram_bw) * 1000 - (p.bytes / cal.gpu_bw) * 1000);
         if (!notes.includes(p.kind)) notes.push(p.kind);
+      } else if ((p.kind === 'attn' || p.kind === 'head') && at === 'vram1') {
+        // attention: its projections on the second GPU, attention over the KV cache on the first = 2 round trips
+        // between the cards; the output head: the state crosses once, and the scores leave from that card
+        const trips = p.kind === 'attn' ? 2 : 0.5;
+        ms += Math.max(1, p.passes) * (trips * g2.pass_ms + (p.bytes / g2.bw) * 1000 - (p.bytes / cal.gpu_bw) * 1000);
+        if (!notes.includes(p.kind + '2')) notes.push(p.kind + '2');
       }
     }
   } else {
@@ -396,6 +421,9 @@ export function flags(model, plan) {
     if (exp2.length) out.push('--override-tensor', `'blk\\.(${exp2.join('|')})\\.ffn_(gate_up|down)_exps=${dev1}'`);
     const ffn2 = layersAt('ffn', 'vram1');
     if (ffn2.length) out.push('--override-tensor', `'blk\\.(${ffn2.join('|')})\\.ffn_(gate|up|down)\\.weight=${dev1}'`);
+    const attn2 = layersAt('attn', 'vram1');
+    if (attn2.length) out.push('--override-tensor', `'blk\\.(${attn2.join('|')})\\.attn_.*=${dev1}'`);
+    if (g2 && placeOf(plan, 'head', g2) === 'vram1') out.push('--override-tensor', `'output\\.weight=${dev1}'`);
     const exp = onRam('exp');
     if (exp.length) out.push('--override-tensor', `'blk\\.(${exp.join('|')})\\.ffn_(gate_up|down)_exps=CPU'`);
     const ffn = onRam('ffn');
@@ -550,10 +578,9 @@ function scenarioContext(model, plan, machine) {
   let seed = 7;
   const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const g2 = gpu2Of(cal, machine);
-  const link2 = g2 && machine.links ? machine.links.find((l) => l.id === 'pcie-gpu1') : null;
   return {
     model, plan, machine, cal, parts, byId, llama: cal.runtime === 'llama.cpp', hidden: model.dims.hidden * 4,
-    g2, bus2: (link2 ? link2.gbps : REF.pcie2_gbps) * 0.8e9, // the second card's host link, at the 80 % used for copies
+    g2, bus2: bus2Of(g2 ? machine : null), // the second card's host link, at the 80 % used for copies
     where: (pid) => (byId[pid] && byId[pid].fixed) || placeOf(plan, pid, g2) || 'vram',
     kvTok: (l) => 2 * l.kv_heads * l.head_dim * bpv, // one token's key and value in one pass
     kvSeen: (l, depth) => (l.attn === 'full' ? depth : Math.min(depth, win)),
@@ -685,6 +712,11 @@ function emitHead(B, X, prefix) {
   if (where(head.id) === 'ram' && llama) {
     B.ev(HOP, 'xfer', { src: 'gpu', dst: 'cpu', bytes: X.hidden, label: `Hidden state to the CPU${tag}` });
     B.ev(cal.cpu_pass_ms / 1000 + head.bytes / cal.ram_bw, 'compute', { on: 'cpu', kind: 'head', util: 1, reads: [['pc:' + head.id, head.bytes]], label: `Output head on the CPU${tag}` });
+  } else if (where(head.id) === 'vram1') {
+    // the output head lives on the second GPU: the final state crosses once, and the scores go to the CPU from there
+    B.ev(X.g2.pass_ms / 2000, 'xfer', { src: 'gpu', dst: 'gpu1', bytes: X.hidden, step: 'hop2', part: 'head', label: `Final state to the second GPU${tag}` });
+    B.ev(head.bytes / X.g2.bw, 'compute', { on: 'gpu1', kind: 'head', util: 0.7, reads: [['v1:' + head.id, head.bytes]], label: `Output head on the second GPU: ${(model.dims.vocab || 0).toLocaleString('en')} scores${tag}` });
+    B.ev(HOP, 'xfer', { src: 'gpu1', dst: 'cpu', bytes: (model.dims.vocab || 0) * 4, label: `Scores to the CPU${tag}` });
   } else {
     B.ev(head.bytes / cal.gpu_bw, 'compute', { on: 'gpu', kind: 'head', util: 0.7, reads: [['v:' + head.id, head.bytes]], label: `Output head: ${(model.dims.vocab || 0).toLocaleString('en')} scores${tag}` });
     B.ev(HOP, 'xfer', { src: 'gpu', dst: 'cpu', bytes: (model.dims.vocab || 0) * 4, label: `Scores to the CPU${tag}` });
@@ -702,7 +734,9 @@ function emitToken(B, X, { depth, targetMs, prefix = '' }) {
   for (const i of model.passes) {
     const l = model.layers[i];
     const a = byId[`L${i}.attn`];
-    raw += where(a.id) === 'ram' ? 2 * cal.cpu_pass_ms / 1000 + a.bytes / cal.ram_bw + kvRead(l) / cal.gpu_bw : (a.bytes + kvRead(l)) / cal.gpu_bw;
+    raw += where(a.id) === 'ram' ? 2 * cal.cpu_pass_ms / 1000 + a.bytes / cal.ram_bw + kvRead(l) / cal.gpu_bw
+      : where(a.id) === 'vram1' ? 2 * X.g2.pass_ms / 1000 + a.bytes / X.g2.bw + kvRead(l) / cal.gpu_bw
+        : (a.bytes + kvRead(l)) / cal.gpu_bw;
     const f = byId[`L${i}.exp`] || byId[`L${i}.ffn`];
     const b = f.perToken || f.bytes;
     if (where(f.id) === 'ram') raw += llama ? cal.cpu_pass_ms / 1000 + b / cal.ram_bw : b / cal.pcie_bw + b / cal.gpu_bw;
@@ -710,7 +744,8 @@ function emitToken(B, X, { depth, targetMs, prefix = '' }) {
     else raw += b / cal.gpu_bw;
   }
   const head = byId.head || byId.embed;
-  raw += where(head.id) === 'ram' && llama ? cal.cpu_pass_ms / 1000 + head.bytes / cal.ram_bw : head.bytes / cal.gpu_bw;
+  raw += where(head.id) === 'ram' && llama ? cal.cpu_pass_ms / 1000 + head.bytes / cal.ram_bw
+    : where(head.id) === 'vram1' ? X.g2.pass_ms / 2000 + head.bytes / X.g2.bw : head.bytes / cal.gpu_bw;
   const gap = Math.max(0, (targetMs / 1000 - raw) / model.passes.length);
   if (llama && !model.tied_embeddings) {
     B.ev(1e-4, 'compute', { on: 'cpu', kind: 'embed', util: 0.1, reads: [['pc:embed', byId.embed.bytes / (model.dims.vocab || 1)]], label: `${pre}Look up the token embedding (CPU)` });
@@ -732,6 +767,19 @@ function emitToken(B, X, { depth, targetMs, prefix = '' }) {
       B.ev(HOP, 'xfer', { src: 'gpu', dst: 'cpu', bytes: X.hidden, label: `Attention output to the CPU · ${tag}` });
       B.ev(cal.cpu_pass_ms / 1000 - 2 * HOP + a.bytes / 2 / cal.ram_bw, 'compute', { on: 'cpu', kind: 'attn', step: 'proj', layer: i, passn: pn, util: 1, reads: [['pc:' + a.id, a.bytes / 2]], label: `Attention output projection on the CPU · ${tag}` });
       B.ev(HOP, 'xfer', { src: 'cpu', dst: 'gpu', bytes: X.hidden, label: `Back to the GPU · ${tag}` });
+    } else if (where(a.id) === 'vram1') {
+      // the layer's attention weights live on the second GPU and the KV cache on the first: the state goes out for
+      // the query, key and value projections, comes back to attend, and goes out again for the output projection.
+      // Each crossing is half the fitted round trip between the cards
+      const qkv = (model.dims.heads || l.kv_heads) * l.head_dim * 4 + 2 * l.kv_heads * l.head_dim * 4;
+      const hop = X.g2.pass_ms / 2000, proj = a.bytes / 2 / X.g2.bw;
+      B.ev(hop, 'xfer', { src: 'gpu', dst: 'gpu1', bytes: X.hidden, step: 'hop2', part: 'attn', label: `Hidden state to the second GPU · ${tag}` });
+      B.ev(proj, 'compute', { on: 'gpu1', kind: 'attn', step: 'qkv', layer: i, passn: pn, util: 0.5, reads: [['v1:' + a.id, a.bytes / 2]], label: `Q, K, V projections on the second GPU · ${tag}` });
+      B.ev(hop, 'xfer', { src: 'gpu1', dst: 'gpu', bytes: qkv, step: 'hop2', part: 'attn', label: `Q, K, V to the first GPU · ${tag}` });
+      B.ev(kvRead(l) / cal.gpu_bw, 'compute', { on: 'gpu', kind: 'attn', layer: i, passn: pn, util: 0.4, reads: [[kvId, kvRead(l)]], writes: kvW, label: `${kind} attention over the KV cache (first GPU) · ${tag}` });
+      B.ev(hop, 'xfer', { src: 'gpu', dst: 'gpu1', bytes: X.hidden, step: 'hop2', part: 'attn', label: `Attention output to the second GPU · ${tag}` });
+      B.ev(proj, 'compute', { on: 'gpu1', kind: 'attn', step: 'proj', layer: i, passn: pn, util: 0.5, reads: [['v1:' + a.id, a.bytes / 2]], label: `Attention output projection on the second GPU · ${tag}` });
+      B.ev(hop, 'xfer', { src: 'gpu1', dst: 'gpu', bytes: X.hidden, step: 'hop2', part: 'attn', label: `Back to the first GPU · ${tag}` });
     } else {
       B.ev((a.bytes + kvRead(l)) / cal.gpu_bw, 'compute', { on: 'gpu', kind: 'attn', layer: i, passn: pn, util: 0.55, reads: [['v:' + a.id, a.bytes], [kvId, kvRead(l)]], writes: kvW, label: `${kind} attention · ${tag}` });
     }
@@ -793,11 +841,27 @@ function emitPrefill(B, X, { prompt, depth0 = 0 }) {
         aSrc = 'cbuf';
       }
       const attnMs = perPass * F.attn_share + (l.attn === 'full' ? depthMs / fullPasses : 0);
+      const far = where(a.id) === 'vram1';
+      // attention weights on the second GPU: the whole batch goes out for the query, key and value projections,
+      // comes back to attend over the KV cache, and goes out again for the output projection (modelled)
+      const hop2 = far ? X.g2.pass_ms / 2000 + (n * X.hidden) / X.bus2 : 0, proj2 = far ? a.bytes / 2 / X.g2.batch_bw : 0;
+      const cross = (src, dst, label) => B.ev(hop2, 'xfer', { src, dst, bytes: n * X.hidden, n, step: 'hop2', part: 'attn', label: `${label} · ${tag}` });
+      const project = (step, label) => B.ev(proj2, 'compute', { on: 'gpu1', kind: 'attn', step, layer: i, passn: pn, n, util: 0.9, reads: [['v1:' + a.id, a.bytes / 2]], label: `${label} · ${tag}` });
+      if (far) {
+        cross('gpu', 'gpu1', `${n} token states to the second GPU`);
+        project('qkv', `Q, K, V projections for ${n} tokens on the second GPU`);
+        cross('gpu1', 'gpu', `Q, K, V for ${n} tokens to the first GPU`);
+      }
       B.ev(attnMs / 1000, 'compute', {
         on: 'gpu', kind: 'attn', layer: i, passn: pn, n, depth: s, util: 0.9,
-        reads: [[aSrc, a.bytes], ...(seen ? [[kvId, seen * X.kvTok(l)]] : [])], writes: [[kvId, n * X.kvTok(l)]],
-        label: `${l.attn === 'full' ? 'Full' : 'Sliding-window'} attention for ${n} tokens · ${tag}`,
+        reads: [...(far ? [] : [[aSrc, a.bytes]]), ...(seen ? [[kvId, seen * X.kvTok(l)]] : [])], writes: [[kvId, n * X.kvTok(l)]],
+        label: `${l.attn === 'full' ? 'Full' : 'Sliding-window'} attention for ${n} tokens${far ? ' over the KV cache (first GPU)' : ''} · ${tag}`,
       });
+      if (far) {
+        cross('gpu', 'gpu1', `Attention output for ${n} tokens to the second GPU`);
+        project('proj', `Attention output projection for ${n} tokens on the second GPU`);
+        cross('gpu1', 'gpu', `Results back to the first GPU`);
+      }
       let fSrc = 'v:' + f.id;
       if (where(f.id) === 'ram') {
         B.ev(f.bytes / F.stream_bw, 'xfer', { src: 'ram', dst: 'vram', bytes: f.bytes, n, step: 'offload', reads: [['pc:' + f.id, f.bytes]], label: `Copy layer ${i} ${f.kind === 'exp' ? 'experts' : 'MLP'} to the GPU (op offload) · ${tag}` });
@@ -825,8 +889,12 @@ function emitPrefill(B, X, { prompt, depth0 = 0 }) {
   emitHead(B, X, 'last prompt token');
 }
 
-function scenarioSources(cal, lifecycle) {
+function scenarioSources(X, lifecycle) {
+  const { cal, parts, where } = X;
+  const far = (kind) => parts.some((p) => p.kind === kind && where(p.id) === 'vram1');
   return [...cal.sources, ...(lifecycle ? cal.lifecycle_sources || [] : []),
+    ...(far('attn') ? ['model, not measured: attention weights on the second GPU cost two round trips between the cards per pass (the projections run there, attention over the KV cache stays on the first GPU) plus their bytes at that card\'s rate'] : []),
+    ...(far('head') ? ['model, not measured: the output head on the second GPU costs one crossing between the cards per token plus its bytes at that card\'s rate'] : []),
     "model: expert choices are random stand-ins, not the router's real picks; per-step times are modelled, totals follow the estimates"];
 }
 
@@ -845,7 +913,7 @@ export function planScenario(model, plan, machine, { id, title, summary, depth =
     title: title || `${model.name} · planned split`,
     summary: summary || `A modelled decode token for this split: ${est.short_tps.toFixed(1)} tok/s at short context, ${est.deep_tps.toFixed(1)} tok/s with ${plan.ctx.toLocaleString('en')} tokens of context. VRAM ${B2.fits ? 'fits' : 'does not fit'} (${(B2.vram.used / GiB).toFixed(2)} of ${(B2.vram.cap / GiB).toFixed(2)} GiB${B2.vram1 && B2.vram1.used ? `, and ${(B2.vram1.used / GiB).toFixed(2)} of ${(B2.vram1.cap / GiB).toFixed(2)} GiB on the second GPU` : ''}).`,
     speed: 0.02, duration: +B.t.toFixed(7), plan, regions: B.regions, events: B.events.sort((x, y) => x.t - y.t),
-    sources: scenarioSources(X.cal, false),
+    sources: scenarioSources(X, false),
   };
 }
 
@@ -870,7 +938,8 @@ export function planLifecycle(model, plan, machine, { id, title, summary, start 
     ? `the ${fmtB(gpuBytes)} placed on the first GPU and the ${fmtB(farBytes)} placed on the second to their VRAM, each over its own PCIe link`
     : `the ${fmtB(gpuBytes)} placed on the GPU to VRAM`;
   const farLayers = parts.filter((p) => p.kind === 'exp' && where(p.id) === 'vram1').map((p) => p.layer).join(',');
-  const twoGpu = !cal.derived && (cal.measured || []).some((x) => x.gpu2 && x.gpu2.join(',') === farLayers);
+  const farOther = parts.some((p) => where(p.id) === 'vram1' && p.kind !== 'exp' && p.kind !== 'vision');
+  const twoGpu = !cal.derived && !farOther && (cal.measured || []).some((x) => x.gpu2 && x.gpu2.join(',') === farLayers);
   const warmNote = cal.derived ? `Measured on ${cal.derived.from}: 3.3 s to "model loaded"; the upload pace is the runtime's, so it is kept here.`
     : farBytes ? (twoGpu ? 'Measured with this layout: 4.5 s to "model loaded", which the upload pace measured on one GPU gives without any fitting.' : 'The upload pace is the one measured to the first GPU; a narrower link to the second GPU would cap it.')
       : 'Measured with the experts of layers 0 and 20-23 on the CPU: 3.3 s to "model loaded".';
@@ -900,6 +969,6 @@ export function planLifecycle(model, plan, machine, { id, title, summary, start 
     title: title || `${model.name} · ${start === 'disk' ? 'from disk' : 'from page cache'} to answer`,
     summary: summary || `The model ${start === 'disk' ? 'starts on disk' : 'starts in page cache'}, loads, reads a ${prompt.toLocaleString('en')}-token prompt and writes ${answer + 1} answer tokens.${fits ? '' : ' This split does not fit in VRAM, so a real server would fail to load it.'}`,
     speed: B.phases[0].speed, duration: +B.t.toFixed(7), plan, lifecycle: { start, prompt, answer },
-    phases: B.phases, regions: B.regions, events: B.events.sort((x, y) => x.t - y.t), sources: scenarioSources(cal, true),
+    phases: B.phases, regions: B.regions, events: B.events.sort((x, y) => x.t - y.t), sources: scenarioSources(X, true),
   };
 }

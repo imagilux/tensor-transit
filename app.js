@@ -28,7 +28,7 @@ const unlessStatic = (entry) => (STATIC ? null : entry);
 const S = {
   bundledModels: new Map(), dbModels: new Map(), localModels: new Map(), localScenarios: new Map(),
   hidden: { scenarios: new Set(), models: new Set() }, menuAnchor: null, menuKey: null,
-  plans: new Map(), planDefs: new Map(), drafts: new Map(), plan: null, planModel: null, lastCell: null,
+  plans: new Map(), planDefs: new Map(), drafts: new Map(), plan: null, planModel: null, lastCell: null, brush: null,
   page: 'details', // the right panel's page: details, plan (the placement planner) or key
   phaseNow: null, speedManual: false, explainOpen: false, explainKey: '', explainAt: 0, simOpts: { start: 'disk', prompt: 1024, answer: 3 },
   bundledMachines: new Map(), dbMachines: new Map(), localMachines: new Map(), derived: new Map(), wantMachine: null,
@@ -734,6 +734,8 @@ function renderInspector() {
     const { status, sections } = plannerSection();
     if (status) head.append(status);
     box.replaceChildren(head, ...sections);
+    // the "Send to" picker sticks right under the header, which itself sticks at its own (negative) offset
+    box.style.setProperty('--send-top', `${head.offsetHeight + (parseFloat(getComputedStyle(head).top) || 0)}px`);
     box.scrollTop = keep;
     return;
   }
@@ -1035,7 +1037,10 @@ function layersAt(m, plan, kind, where) {
   return partsOf(m).filter((p) => p.kind === kind && !p.fixed && p.layer != null && placeOn(m, plan, p.id) === where).map((p) => p.layer).sort((a, b) => a - b);
 }
 const ramLayers = (m, plan, kind) => layersAt(m, plan, kind, 'ram');
-const WHERE = { vram: 'VRAM', vram1: 'GPU 2', ram: 'RAM' };
+// The names of the places: with a second GPU to choose from, the two cards' memories are numbered.
+const WHERE = { vram: 'VRAM', vram1: 'VRAM 2', ram: 'RAM' };
+const WHERE2 = { ...WHERE, vram: 'VRAM 1' };
+const whereNames = (m) => (hasGpu2(m, S.machine) ? WHERE2 : WHERE);
 function rangeText(ns) {
   const out = [];
   for (let i = 0; i < ns.length;) {
@@ -1049,17 +1054,17 @@ function rangeText(ns) {
 function planLabel(m, plan) {
   const ffKind = m.kind === 'moe' ? 'exp' : 'ffn', ffName = m.kind === 'moe' ? 'experts' : 'MLP';
   // what sits on the second GPU, then what sits in RAM
-  const far = [];
-  const ff2 = layersAt(m, plan, ffKind, 'vram1');
-  if (ff2.length) far.push(`${ffName} ${rangeText(ff2)}`);
-  if (m.vision && placeOn(m, plan, 'vision') === 'vram1') far.push('vision');
-  const bits = [];
-  const ff = ramLayers(m, plan, ffKind);
-  if (ff.length) bits.push(`${ffName} ${rangeText(ff)}`);
-  const at = ramLayers(m, plan, 'attn');
-  if (at.length) bits.push(`attention ${rangeText(at)}`);
-  for (const p of partsOf(m)) if (p.layer == null && !p.fixed && plan.place[p.id] === 'ram') bits.push(p.kind === 'vision' ? 'vision' : 'output head');
-  const where = [far.length ? 'GPU 2: ' + far.join('; ') : null, bits.length ? 'RAM: ' + bits.join('; ') : null].filter(Boolean).join(' · ');
+  const held = (where) => {
+    const bits = [];
+    const ff = layersAt(m, plan, ffKind, where);
+    if (ff.length) bits.push(`${ffName} ${rangeText(ff)}`);
+    const at = layersAt(m, plan, 'attn', where);
+    if (at.length) bits.push(`attention ${rangeText(at)}`);
+    for (const p of partsOf(m)) if (p.layer == null && !p.fixed && placeOn(m, plan, p.id) === where) bits.push(p.kind === 'vision' ? 'vision' : 'output head');
+    return bits;
+  };
+  const far = held('vram1'), ram = held('ram');
+  const where = [far.length ? 'VRAM 2: ' + far.join('; ') : null, ram.length ? 'RAM: ' + ram.join('; ') : null].filter(Boolean).join(' · ');
   return `${where || 'all in VRAM'} · ${fmtCtx(plan.ctx)} ${plan.kv}`;
 }
 // The measured run this plan reproduces, if any: the same experts on the CPU and on the second GPU, the vision
@@ -1067,7 +1072,8 @@ function planLabel(m, plan) {
 function measuredMatch(m, plan) {
   const cal = calFor(m);
   if (!cal.measured || plan.ctx !== cal.ctx || plan.kv !== cal.kv || Math.abs(plan.cbuf - (cal.cbuf_bytes || 0)) >= MiB) return null;
-  if (ramLayers(m, plan, 'attn').length || plan.place.head === 'ram') return null;
+  // every measured layout kept attention and the output head on the first GPU
+  if (partsOf(m).some((p) => (p.kind === 'attn' || p.kind === 'head') && !p.fixed && placeOn(m, plan, p.id) !== 'vram')) return null;
   const cpu = ramLayers(m, plan, 'exp').join(','), far = layersAt(m, plan, 'exp', 'vram1').join(',');
   return cal.measured.find((x) => x.cpu.join(',') === cpu && (x.gpu2 || []).join(',') === far && (!m.vision || placeOn(m, plan, 'vision') === (x.vision || 'ram'))) || null;
 }
@@ -1090,16 +1096,31 @@ function setPlan(next) {
   S.drafts.set(S.planModel, next);
   renderInspector();
 }
-// Where a click sends a part next: VRAM, then the second GPU (for what can run there, on a machine that has one),
-// then RAM, and round again.
-function nextPlace(m, p) {
-  const cycle = hasGpu2(m, S.machine) && canGpu2(m, p) ? ['vram', 'vram1', 'ram'] : ['vram', 'ram'];
-  return cycle[(cycle.indexOf(placeOn(m, S.plan, p.id)) + 1) % cycle.length];
+// The place the picker above the grid names (on a machine with a second GPU): where the next click sends a part.
+const BRUSHES = ['vram', 'vram1', 'ram'];
+const brushOf = () => (BRUSHES.includes(S.brush) ? S.brush : 'vram1');
+function setBrush(id) {
+  S.brush = id;
+  renderInspector();
+  const btn = $('insp').querySelector(`.send[data-place="${id}"]`);
+  if (btn) btn.focus({ preventScroll: true });
 }
+// Where a click sends a part. With a second GPU to choose from: to the place the picker names; a part already
+// there goes back to the first GPU's VRAM (so a second click undoes the first), and a part that cannot go there
+// stays put. With one GPU, a click switches between VRAM and RAM.
+function clickTarget(m, p) {
+  const at = placeOn(m, S.plan, p.id);
+  if (p.fixed) return at;
+  if (!hasGpu2(m, S.machine)) return at === 'vram' ? 'ram' : 'vram';
+  const to = brushOf();
+  if (to === 'vram1' && !canGpu2(m, p)) return at;
+  return at === to ? 'vram' : to;
+}
+const cannotWhy = (p) => (p.kind === 'vision' ? 'only a vision encoder kept in its own file can be sent to another card' : 'this table is also the one tokens are looked up in');
 function togglePart(p, range) {
   const m = S.models.get(S.planModel);
   const parts = partsOf(m);
-  const to = nextPlace(m, p);
+  const to = clickTarget(m, p);
   const place = { ...S.plan.place };
   const last = range && S.lastCell ? parts.find((x) => x.id === S.lastCell) : null;
   if (last && last.kind === p.kind && last.layer != null && p.layer != null) {
@@ -1107,9 +1128,14 @@ function togglePart(p, range) {
     for (const x of parts) if (x.kind === p.kind && !x.fixed && x.layer >= lo && x.layer <= hi) place[x.id] = to;
   } else place[p.id] = to;
   S.lastCell = p.id;
+  // the readout above the grid gains and loses notes as parts move: keep the clicked cell where the pointer is
+  const box = $('insp'), at = (q) => { const b = box.querySelector(`[data-part="${p.id}"]`); return b ? q(b) : null; };
+  const y0 = at((b) => b.getBoundingClientRect().top);
   setPlan({ ...S.plan, place });
-  const btn = $('insp').querySelector(`[data-part="${p.id}"]`);
-  if (btn) btn.focus({ preventScroll: true });
+  at((b) => {
+    if (y0 != null) box.scrollTop += b.getBoundingClientRect().top - y0;
+    b.focus({ preventScroll: true });
+  });
 }
 
 function budgetBlock(b) {
@@ -1123,18 +1149,25 @@ function budgetBlock(b) {
       el('i', { style: b.free >= 0 ? 'background:var(--k-free)' : 'background:var(--bad)' }), b.free >= 0 ? 'Free' : 'Over by', el('span', { class: 'num', text: fmtBytes(Math.abs(b.free)) }))];
 }
 
-function planCell(p) {
+// One part of the grid. `E` is the plan's estimate: the tooltip says what the click would cost per token.
+function planCell(p, E) {
   const m = S.models.get(S.planModel);
-  const where = placeOn(m, S.plan, p.id);
-  const hint = p.fixed ? 'llama.cpp always keeps the token embeddings in RAM: one row is looked up per token.'
-    : `Click to move it to ${WHERE[nextPlace(m, p)]}; shift-click moves a range.`;
-  const held = where === 'ram' ? 'RAM, run by the CPU' : where === 'vram1' ? "the second GPU's VRAM, run there" : 'VRAM';
+  const names = whereNames(m), two = names === WHERE2;
+  const where = placeOn(m, S.plan, p.id), to = clickTarget(m, p);
+  let hint;
+  if (p.fixed) hint = 'llama.cpp always keeps the token embeddings in RAM: one row is looked up per token.';
+  else if (to !== where) {
+    const d = estimate(m, { ...S.plan, place: { ...S.plan.place, [p.id]: to } }).short_ms - E.short_ms;
+    const cost = Math.abs(d) < 0.005 ? 'decode speed unchanged' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)} ms per token`;
+    hint = `Click to send it to ${names[to]} (${cost}); shift-click sends a range.`;
+  } else hint = two && brushOf() === 'vram1' && !canGpu2(m, p) ? `It cannot go to ${names.vram1}: ${cannotWhy(p)}.` : `It is already in ${names[where]}.`;
+  const held = where === 'ram' ? 'RAM, run by the CPU' : where === 'vram1' ? "the second GPU's VRAM, run there" : two ? "the first GPU's VRAM" : 'VRAM';
   return el('button', {
-    type: 'button', class: `cell ${where}`, 'data-part': p.id, disabled: p.fixed ? true : null,
+    type: 'button', class: `cell ${where}`, 'data-part': p.id, disabled: p.fixed ? true : null, 'aria-disabled': !p.fixed && to === where ? 'true' : null,
     title: `${p.label}: ${fmtBytes(p.bytes)} in ${held}${p.passes > 1 ? `, used ${p.passes} times per token` : ''}. ${hint}`,
-    'aria-label': `${p.label}, ${fmtBytes(p.bytes)}, in ${where === 'vram1' ? "the second GPU's VRAM" : WHERE[where]}. ${hint}`,
+    'aria-label': `${p.label}, ${fmtBytes(p.bytes)}, in ${names[where]}. ${hint}`,
     onclick: (ev) => togglePart(p, ev.shiftKey),
-  }, el('span', { text: WHERE[where] }), p.kind === 'attn' ? null : el('span', { class: 'mono', text: fmtBytes(p.bytes) }));
+  }, el('span', { text: names[where] }), p.kind === 'attn' ? null : el('span', { class: 'mono', text: fmtBytes(p.bytes) }));
 }
 
 function plannerSection() {
@@ -1158,6 +1191,8 @@ function plannerSection() {
   const g2 = hasGpu2(m, S.machine) ? cal.gpu2 : null;
   const far = !!(B.vram1 && B.vram1.used > 0);
   const tight = B.fits && (B.vram.free < 256 * MiB || (far && B.vram1.free < 256 * MiB));
+  const names = whereNames(m), v1 = names.vram;
+  const gpuName = (id) => S.machine.nodes[id].label.replace(/^(AMD|NVIDIA|Intel)\s+/i, '').replace(/^(Radeon|GeForce|Arc)\s+/i, '');
 
   // controls
   const ctxOpts = CTX_STEPS.filter((c) => c <= (m.dims.context || 131072));
@@ -1182,8 +1217,10 @@ function plannerSection() {
   const allVram = () => setPlan({ ...plan, place: Object.fromEntries(parts.map((p) => [p.id, p.fixed || 'vram'])) });
 
   // in the panel's header, beside the page menu: the verdict (VRAM to spare in its tooltip) and the decode speed
-  const room = (B.vram.free >= 0 ? `${fmtBytes(B.vram.free)} of VRAM free` : `VRAM is ${fmtBytes(-B.vram.free)} short`) +
-    (far ? (B.vram1.free >= 0 ? `, ${fmtBytes(B.vram1.free)} free on the second GPU` : `, the second GPU is ${fmtBytes(-B.vram1.free)} short`) : '');
+  const room = (B.vram.free >= 0 ? `${fmtBytes(B.vram.free)} of ${v1} free` : `${v1} is ${fmtBytes(-B.vram.free)} short`) +
+    (far ? (B.vram1.free >= 0 ? `, ${fmtBytes(B.vram1.free)} of VRAM 2` : `, VRAM 2 is ${fmtBytes(-B.vram1.free)} short`) : '');
+  // every memory the plan overfills, by name
+  const short = [[v1, B.vram], ['VRAM 2', far ? B.vram1 : null], ['RAM', B.ram]].filter(([, b]) => b && b.free < 0).map(([n, b]) => `${n} is ${fmtBytes(-b.free)} short`);
   const summary = el('div', { class: 'pl-status', 'aria-live': 'polite' },
     el('span', { class: `chip ${!B.fits ? 'bad' : tight ? 'assumed' : 'ok'}`, title: room, 'aria-label': `${!B.fits ? 'Does not fit' : tight ? 'Tight' : 'Fits'}: ${room}`, text: !B.fits ? 'Over' : tight ? 'Tight' : 'Fits' }),
     el('span', { class: 'mono', title: `${E.deep_tps.toFixed(1)} tok/s ${plan.ctx.toLocaleString('en')} tokens deep` }, el('b', { text: E.short_tps.toFixed(1) }), ' tok/s'));
@@ -1191,7 +1228,7 @@ function plannerSection() {
   const head = el('section', {},
     el('h3', { text: 'Placement planner' }),
     el('div', { class: 'pl-head' }, el('h2', { text: m.name }), el('button', { class: 'btn small', type: 'button', onclick: closePlanner, text: 'Close' })),
-    el('p', { style: 'margin:6px 0 10px', text: `Move parts of the model between ${g2 ? "VRAM, the second GPU's VRAM and RAM" : 'VRAM and RAM'} and see whether it fits and how fast it should decode. Runtime: ${cal.runtime}.` }),
+    el('p', { style: 'margin:6px 0 10px', text: `Move parts of the model between ${g2 ? "the two GPUs' VRAM and RAM" : 'VRAM and RAM'} and see whether it fits and how fast it should decode. Runtime: ${cal.runtime}.` }),
     el('div', { class: 'pl-controls' },
       mSel ? el('label', { class: 'wide' }, 'Model', mSel) : null,
       el('label', {}, 'Context', ctxSel),
@@ -1207,17 +1244,19 @@ function plannerSection() {
   const fit = el('section', {},
     el('div', { class: 'pl-verdict' },
       el('span', { class: `chip ${!B.fits ? 'bad' : tight ? 'assumed' : 'ok'}`, text: !B.fits ? 'Does not fit' : tight ? 'Tight' : 'Fits' }),
-      el('span', { text: !B.fits ? (B.vram.free < 0 ? `VRAM is ${fmtBytes(-B.vram.free)} short.` : far && B.vram1.free < 0 ? `The second GPU's VRAM is ${fmtBytes(-B.vram1.free)} short.` : `RAM is ${fmtBytes(-B.ram.free)} short.`)
-        : tight ? `Under 256 MiB of VRAM left${far && B.vram.free >= 256 * MiB ? ' on the second GPU' : ''}: the server may fail to load or fail later at peak use.`
-          : `${fmtBytes(B.vram.free)} of VRAM to spare${far ? `, ${fmtBytes(B.vram1.free)} on the second GPU` : ''}.` })),
-    ...budgetBlock(B.vram), el('div', { style: 'height:12px' }),
-    ...(g2 ? [...budgetBlock({ ...B.vram1, label: `VRAM 2 · ${S.machine.nodes.gpu1.label}` }), el('div', { style: 'height:12px' })] : []),
+      el('span', { text: !B.fits ? `${short.join(', ')}.`
+        : tight ? `Under 256 MiB left in ${far && B.vram.free >= 256 * MiB ? 'VRAM 2' : v1}: the server may fail to load or fail later at peak use.`
+          : `${fmtBytes(B.vram.free)} of ${v1} to spare${far ? `, ${fmtBytes(B.vram1.free)} of VRAM 2` : ''}.` })),
+    ...budgetBlock(g2 ? { ...B.vram, label: `VRAM 1 · ${gpuName('gpu')}` } : B.vram), el('div', { style: 'height:12px' }),
+    ...(g2 ? [...budgetBlock({ ...B.vram1, label: `VRAM 2 · ${gpuName('gpu1')}` }), el('div', { style: 'height:12px' })] : []),
     ...budgetBlock(B.ram),
     llama ? null : el('p', { class: 'pl-note', style: 'margin-top:8px', text: `vLLM hands whatever is left of its ${Math.round(cal.util * 100)} % share to more KV blocks (more requests at once). The KV line is what one ${plan.ctx.toLocaleString('en')}-token request needs.` }));
 
   const notes = [];
   if (E.notes.includes('attn')) notes.push('Attention in RAM is modelled, not measured: its Q, K, V and output projections run on the CPU (two round trips per pass) while attention over the KV cache stays on the GPU, with the cache in VRAM.');
   if (E.notes.includes('head')) notes.push('Output head in RAM is modelled, not measured.');
+  if (E.notes.includes('attn2')) notes.push('Attention on the second GPU is modelled, not measured: its Q, K, V and output projections run there (two round trips between the cards per pass) while attention over the KV cache stays on the first GPU, with the cache.');
+  if (E.notes.includes('head2')) notes.push('Output head on the second GPU is modelled, not measured: the final state crosses to that card once per token, and the scores leave from there.');
   if (E.notes.includes('depth')) notes.push(`The slowdown with depth was measured from ${cal.ctx_fit[0].toLocaleString('en')} to ${cal.ctx_fit[1].toLocaleString('en')} tokens with a ${cal.ctx_kv} cache. Past that, or with another cache type, it is scaled by the bytes read: an extrapolation.`);
   if (E.notes.includes('offload')) notes.push('vLLM copies offloaded weights over PCIe for every token (50 GB/s assumed, not measured), and it picks the layers itself, first layers first: only the total size counts.');
   if (E.notes.includes('gpu2') && !meas && g2) notes.push(`${m.kind === 'moe' ? 'Experts' : 'MLP layers'} on the second GPU cost ${g2.pass_ms.toFixed(2)} ms per pass for the round trip between the cards, plus their bytes at ${(g2.bw / 1e9).toFixed(0)} GB/s. That rule comes from one measured layout${cal.derived ? ` on ${cal.derived.from}` : ''} (the experts of layers 0 and 20-23 there); any other choice of layers is modelled, not measured.`);
@@ -1250,12 +1289,25 @@ function plannerSection() {
     rows.push(el('div', { class: 'pl-row' + (a.passes > 1 ? ' loop' : '') },
       el('span', { class: 'n' }, String(l.i), a.passes > 1 ? el('span', { class: 'loopmark', text: `×${a.passes}` }) : null),
       el('span', { class: 'a' + (l.attn === 'full' ? ' full' : ''), text: l.attn === 'full' ? 'full' : 'swa' }),
-      planCell(a), planCell(f)));
+      planCell(a, E), planCell(f, E)));
   }
-  const globals = parts.filter((p) => p.layer == null).map((p) => el('div', { class: 'pl-row globals' }, el('span', { text: p.label }), planCell(p)));
+  const globals = parts.filter((p) => p.layer == null).map((p) => el('div', { class: 'pl-row globals' }, el('span', { text: p.label }), planCell(p, E)));
+  // with a second GPU to choose from: the place the next clicks send parts to, each with what this plan leaves free there
+  const brush = brushOf();
+  const picker = g2 ? el('div', { class: 'pl-send', role: 'group', 'aria-label': 'Where a click sends a part' },
+    el('span', { class: 'pl-send-h', text: 'Send to' }),
+    ...[['vram', gpuName('gpu'), B.vram], ['vram1', gpuName('gpu1'), B.vram1], ['ram', 'CPU runs it', B.ram]].map(([id, sub, b]) => el('button', {
+      type: 'button', class: `send ${id}`, 'data-place': id, 'aria-pressed': brush === id ? 'true' : 'false',
+      title: `Clicks send parts to ${names[id]}${id === 'ram' ? ', where the CPU runs them' : ` (${S.machine.nodes[id === 'vram' ? 'gpu' : 'gpu1'].label})`}. With this plan: ${b.free >= 0 ? `${fmtBytes(b.free)} free of ${fmtBytes(b.cap)}` : `${fmtBytes(-b.free)} over its ${fmtBytes(b.cap)}`}.`,
+      onclick: () => setBrush(id),
+    }, el('b', { text: names[id] }), el('span', { class: 'sub', text: sub }),
+    el('span', { class: 'mono' + (b.free < 0 ? ' over' : '') }, fmtBytes(Math.abs(b.free)), el('i', { text: b.free >= 0 ? ' free' : ' over' }))))) : null;
+  const how = g2 ? 'Pick a place under "Send to", then click the parts to send there; a second click brings a part back to VRAM 1, and shift-click sends the range between two cells.'
+    : 'Click a cell to move it, shift-click a second one to move the range between.';
   const layers = el('section', {},
     el('h3', { text: 'Layers' }),
-    el('p', { class: 'pl-note', style: 'margin-bottom:8px', text: `Click a cell to move it${g2 ? ' on (VRAM, then the second GPU where the part can run there, then RAM)' : ''}, shift-click a second one to move the range between.${loopN ? ` ×${loopN} marks the loop layers ${m.loop.start}-${m.loop.end - 1}: they run ${loopN} times per token, so moving them off the first GPU costs ${loopN} times as much.` : ''} Attention cells hold ${attnRange} each (weights, norms${moe ? ' and the router' : ''}); swa = sliding-window attention.` }),
+    el('p', { class: 'pl-note', style: 'margin-bottom:8px', text: `${how}${loopN ? ` ×${loopN} marks the loop layers ${m.loop.start}-${m.loop.end - 1}: they run ${loopN} times per token, so moving them off the first GPU costs ${loopN} times as much.` : ''} Attention cells hold ${attnRange} each (weights, norms${moe ? ' and the router' : ''}); swa = sliding-window attention.` }),
+    picker,
     el('div', { class: 'pl-grid' }, ...rows),
     el('div', { class: 'pl-grid', style: 'margin-top:8px' }, ...globals));
 

@@ -59,8 +59,18 @@ export function explainStep(e, P, model, machine) {
       return `Reading the model from ${name} into RAM, where it stays as page cache. llama-server maps the file with MAP_POPULATE, so all ${file} are read before anything goes to the GPU. ${where} and reads about ${rate} GB/s (${how})${weight}; the page cache is why the next start is fast.`;
     }
     const otherGpu = (id) => /^gpu\d+$/.test(id || '');
-    if (otherGpu(e.dst) || otherGpu(e.src)) {
+    if ((otherGpu(e.dst) || otherGpu(e.src)) && e.src !== 'cpu' && e.dst !== 'cpu') {
       const out = otherGpu(e.dst);
+      const of = batch ? `the batch's ${num(e.n)} tokens` : 'the token';
+      if (e.part === 'head') return `The token's final state (${bytes}) goes to the second GPU, which holds the output head. The two cards do not exchange data directly: the copy goes through host memory. The scores then leave for the CPU from that card.`;
+      if (e.part === 'attn') {
+        // attention weights on the second GPU, the KV cache on the first: four crossings per pass
+        if (/Q, K, V/.test(label)) return `The query, key and value of ${of} (${bytes}) come back to the first GPU, which holds the KV cache and runs attention over it.`;
+        if (/Attention output/.test(label)) return `The attention result for ${of} (${bytes}) goes to the second GPU again: the output projection's weights live there too.`;
+        return out
+          ? `The state of ${of} (${bytes}) goes to the second GPU, which holds this layer's attention weights and computes the query, key and value there. The two cards do not exchange data directly: the copy goes through host memory, over each card's own PCIe link.`
+          : `The projected result (${bytes}) comes back to the first GPU for the rest of the layer. That makes two round trips between the cards for one attention pass: the price of keeping this layer's attention weights off the first GPU's memory. Modelled, not measured.`;
+      }
       if (batch) {
         return out
           ? `The states of the batch's ${num(e.n)} tokens (${bytes}) go to the second GPU, which holds this layer's weights. The two cards do not exchange data directly: the copy goes through host memory, over each card's own PCIe link.`
@@ -73,7 +83,10 @@ export function explainStep(e, P, model, machine) {
     if (e.src === 'ram' && /^vram\d+$/.test(e.dst || '')) {
       const r = R(e.fill);
       if (r && r.kind === 'vision') return `Copying the vision projector (${bytes}), the part that turns images into tokens the model can read, to the second GPU, which will encode images there. That keeps it out of the first GPU's memory.`;
-      return `Copying ${r ? r.label.toLowerCase() : 'this part'} (${bytes}) from the page cache to the second GPU's VRAM, over that card's own PCIe link. It will run there, a round trip away from the first GPU for every token.`;
+      const then = r && r.kind === 'weights.attn' ? 'Its projections will run there, two round trips away from the first GPU for every pass, while attention over the KV cache stays on the first GPU.'
+        : r && r.kind === 'weights.head' ? "It will run there: every token's final state crosses to that card once, and the scores leave from it."
+          : 'It will run there, a round trip away from the first GPU for every token.';
+      return `Copying ${r ? (r.kind === 'weights.head' ? 'the ' : '') + r.label.toLowerCase() : 'this part'} (${bytes}) from the page cache to the second GPU's VRAM, over that card's own PCIe link. ${then}`;
     }
     if (e.src === 'ram' && e.dst === 'vram') {
       if (e.fill) {
@@ -117,6 +130,9 @@ export function explainStep(e, P, model, machine) {
         : `A token is just a number. The CPU looks up its row in the embedding table (${num(d.vocab)} rows of ${num(d.hidden)} numbers), which llama.cpp keeps in RAM because it is only a lookup, and sends the vector to the GPU.`;
     }
     if (k === 'attn') {
+      const far = /^gpu\d+$/.test(e.on || '');
+      if (e.step === 'qkv' && far) return `This layer's attention weights live on the second GPU, so that card computes the query, key and value projections${batch ? ` for the ${num(e.n)} tokens` : ''}, reading ${fmtBytes(readBytes)} from its own memory. The first GPU then runs attention over the KV cache, which stays in its VRAM.`;
+      if (e.step === 'proj' && far) return `The second GPU applies the attention output projection${batch ? ` to the ${num(e.n)} tokens` : ''}, then the result goes back to the first GPU.`;
       if (e.step === 'qkv') return "This layer's attention weights live in RAM, so the CPU computes the query, key and value projections. The GPU then runs attention over the KV cache, which stays in VRAM.";
       if (e.step === 'proj') return 'The CPU applies the attention output projection, then the result goes back to the GPU.';
       const full = /^Full/.test(label);
@@ -124,8 +140,9 @@ export function explainStep(e, P, model, machine) {
         return `Attention for ${num(e.n)} prompt tokens at once: each token looks at the tokens before it${full ? (e.depth ? `, including the ${num(e.depth)} already in the cache` : '') : `, at most the last ${num(win)}`}. Every token's key and value are written into this pass's KV slot, so answer tokens can read them later instead of re-reading the prompt.`;
       }
       const kvRead = reads.find(([rid]) => /^kv:/.test(rid));
+      const own = reads.some(([rid]) => !/^kv:/.test(rid));
       return full
-        ? `Attention: the new token compares its query with the keys of earlier tokens in this pass's slot and blends their values into its state. It reads this layer's attention weights and ${kvRead ? fmtBytes(kvRead[1]) : 'part'} of the KV cache, then writes its own key and value so later tokens can see it.`
+        ? `Attention: the new token compares its query with the keys of earlier tokens in this pass's slot and blends their values into its state. It reads ${own ? "this layer's attention weights and " : ''}${kvRead ? fmtBytes(kvRead[1]) : 'part'} of the KV cache, then writes its own key and value so later tokens can see it.`
         : `Sliding-window attention: the new token compares itself only with the last ${num(win)} tokens, so its cache read stays small however long the context grows. Its key and value go into a ring that keeps the last ${num(win)}.`;
     }
     const onGpu2 = /^gpu\d+$/.test(e.on || '');
@@ -157,7 +174,8 @@ export function explainStep(e, P, model, machine) {
     if (k === 'head') {
       const last = /last prompt token/.test(label) ? ' Only the last prompt token needs scores: its best next token is the first word of the answer.' : '';
       const tied = m.tied_embeddings ? ' This model reuses its embedding table here (tied embeddings), so the whole table is read for every token.' : '';
-      return `Output head: the final state is multiplied by the vocabulary matrix (${num(d.vocab)} × ${num(d.hidden)}) to score every possible next token.${last}${tied}`;
+      const where = onGpu2 ? ` Here the matrix (${fmtBytes(readBytes)}) lives on the second GPU, which leaves that much of the first GPU's memory to everything else and reads it from slower memory for every token. Modelled, not measured.` : '';
+      return `Output head: the final state is multiplied by the vocabulary matrix (${num(d.vocab)} × ${num(d.hidden)}) to score every possible next token.${last}${tied}${where}`;
     }
     if (k === 'sample') return 'Sampling turns the scores into one token (temperature, top-p). That token is printed and becomes the next input.';
   }

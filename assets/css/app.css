@@ -326,6 +326,25 @@ details.pl-how summary { cursor: pointer; font-size: 11.5px; color: var(--ink-2)
 .cell.ram { background: color-mix(in srgb, var(--k-cache) 18%, var(--card)); border-color: color-mix(in srgb, var(--k-cache) 50%, transparent); }
 .cell.vram1 { background: color-mix(in srgb, var(--k-gpu2) 17%, var(--card)); border-color: color-mix(in srgb, var(--k-gpu2) 50%, transparent); }
 .cell:disabled { cursor: default; opacity: 0.75; }
+.cell[aria-disabled="true"] { cursor: default; }
+/* Where a click sends a part, on a machine with a second GPU: the three places, each with what the plan leaves
+   free there. It stays under the panel's header while the grid scrolls. */
+.pl-send { position: sticky; top: var(--send-top, 32px); z-index: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 4px;
+  margin: 0 -16px 6px; padding: 5px 16px 7px; background: var(--card); border-bottom: 1px solid var(--line); }
+.pl-send-h { grid-column: 1 / -1; font-size: 10.5px; color: var(--ink-3); }
+.send { --place: var(--k-exp); display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; padding: 4px 5px 4px 6px;
+  border: 1px solid var(--line-2); border-left: 3px solid var(--place); border-radius: 0; background: var(--card); color: var(--ink); cursor: pointer;
+  text-align: left; font-size: 11px; line-height: 1.25; }
+.send.vram1 { --place: var(--k-gpu2); }
+.send.ram { --place: var(--k-cache); }
+.send b, .send span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.send b { font-size: 11.5px; }
+.send .sub { color: var(--ink-3); font-size: 10.5px; }
+.send .mono { font-family: var(--font-mono); font-size: 10px; color: var(--ink-2); }
+.send .mono i { font-family: var(--font-ui, inherit); font-style: normal; font-size: 9.5px; color: var(--ink-3); }
+.send .mono.over, .send .mono.over i { color: var(--bad); }
+.send:hover { border-color: var(--place); }
+.send[aria-pressed="true"] { background: color-mix(in srgb, var(--place) 17%, var(--card)); border-color: var(--place); box-shadow: inset 0 0 0 1px var(--place); }
 .loopmark { color: var(--ink-3); font-size: 9.5px; margin-left: 2px; }
 .mobile-only { display: none; }
 /* ---------- collapsed panels (wide screens: both dock; medium: the details panel docks) ---------- */
